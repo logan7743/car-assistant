@@ -19,15 +19,16 @@ send() { COPYFILE_DISABLE=1 tar --no-xattrs -cf - "$@"; }   # uncompressed: the 
 send -C build/cc node NodeMobile cli.js package.json compat.cjs | ./phone.sh 'tar -xf - -C ~/cc'
 send -C brain brain.py try.py | ./phone.sh 'tar -xf - -C ~/assistant/brain'
 send -C build btnet speechmodel usage | ./phone.sh 'tar -xf - -C ~/setup'
-send tools/local.car.btnet.plist brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
+send tools/caropen.sh tools/local.car.btnet.plist tools/local.car.open.plist brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
 # The phone gets only what the brain needs. SSH_PASS stays on this computer.
-{ grep -E '^(BRAIN_TOKEN|BRAIN_MODEL|AZURE_SPEECH_KEY|AZURE_SPEECH_REGION|AZURE_SPEECH_VOICE|CLAUDE_CODE_OAUTH_TOKEN)=' .env
+{ grep -E '^(BRAIN_TOKEN|BRAIN_MODEL|GOOGLE_PLACES_KEY|AZURE_SPEECH_KEY|AZURE_SPEECH_REGION|AZURE_SPEECH_VOICE|CLAUDE_CODE_OAUTH_TOKEN)=' .env
   printf 'PHONE_CLAUDE=%s/cc\nBRAIN_HOST=127.0.0.1\n' "$HOME_DIR"; } | ./phone.sh 'umask 077; cat > ~/assistant/.env; chmod 600 ~/assistant/.env'
 
 # Launch services in this folder are loaded again whenever the jailbreak is.
 ./phone.sh --root "install -d -m 755 -o mobile -g mobile /var/jb/Applications/Car.app
 install -m 755 $HOME_DIR/setup/btnet /var/jb/usr/bin/btnet
-for s in tools/local.car.btnet brain/local.car.brain; do
+install -m 755 $HOME_DIR/setup/tools/caropen.sh /var/jb/usr/bin/caropen
+for s in tools/local.car.btnet brain/local.car.brain tools/local.car.open; do
   n=\$(basename \$s); install -m 644 -o root -g wheel $HOME_DIR/setup/\$s.plist /var/jb/Library/LaunchDaemons/\$n.plist
   launchctl bootout system/\$n 2>/dev/null; launchctl bootstrap system /var/jb/Library/LaunchDaemons/\$n.plist
 done; true"

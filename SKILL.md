@@ -34,6 +34,9 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 
 **Listening**
 - An iPhone app can't start the microphone while another app is on screen. Start it once and leave it on, swapping only the recognition request; otherwise "Hey Claude" goes deaf behind Maps.
+- Only listen without the wake word right after Claude asks something, and then accept only short replies. An open microphone after every answer makes it respond to passengers. As a second filter, let the model reply `[[ignore]]` to words that weren't meant for it.
+- Wait about 1.6 seconds of silence before sending, and longer when the sentence ends on a word like "the" or "near". At 1.1 seconds people got cut off and had to repeat themselves.
+- The model must not turn an area average into one station's price. It did in testing, until told that a price counts only when a page names that station with it. Send the town and zip code too: web searches need them, not coordinates.
 - Require on-device recognition. Without it, iOS sends everything the microphone hears to Apple, and refuses to when the app is in the background.
 - On-device recognition needs Apple's offline model, which arrives only while Dictation is on. `tools/speechmodel.m` turns it on and asks for the model. Don't disable `triald`, `assistantd` or `localspeechrecognition` to save power: the model and recognition depend on them.
 - Recognition running all the time used about 60% of one CPU core on an iPhone X. That's still unsolved. One idea is to feed it sound only when something is louder than the background.

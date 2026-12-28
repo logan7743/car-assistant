@@ -30,4 +30,4 @@ export HOME=~/cc CLAUDE_CODE_OAUTH_TOKEN="$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=/
 
 A single cold question like this took about 8 seconds, mostly starting up and thinking. With one process kept open and thinking off, first words took about 2–3 seconds over Bluetooth, and up to 5 on the first question. Claude Code used roughly 90 MB of memory.
 
-`haiku` in this version means Claude Haiku 4.5. In one short comparison, `claude-haiku-5-5` also worked but was slower to its first words. That was four questions each, so test it again before relying on it.
+`haiku` in this version means Claude Haiku 4.5. In one short comparison, `claude-haiku-5-5` also worked but was slower to its first words. That was four questions each. It was later chosen anyway, because in one gas-price test it alone named a station, a price and the price's age.

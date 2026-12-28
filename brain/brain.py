@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Voice brain. Keeps one Claude Code process warm, streams its answer sentence by sentence with speech.
 
-POST /ask {"text", "location", "nearby"} -> one JSON object per line:
-  {"t":"status"|"say"|"navigate"|"home"|"error"|"done", "v":..., "audio": base64 mp3 or null}
+POST /ask {"text", "location", "area", "nearby", "reply"} -> one JSON object per line:
+  {"t":"status"|"say"|"navigate"|"home"|"ignore"|"error"|"done", "v":..., "audio": base64 mp3 or null}
 """
 import base64
 import hmac
 import json
+import math
 import os
 import queue
 import re
@@ -16,6 +17,7 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,10 +36,15 @@ IDLE_RESET = 1800   # a new drive starts a new conversation
 
 SYSTEM = """You are a voice assistant in a car. Everything you write is read aloud to someone driving.
 Reply in one or two short spoken sentences. No markdown, lists, links or emoji. Give the answer first.
-Use web search only for things that change, such as news, prices or opening hours.
-Never invent prices, places or hours: if you can't confirm something say so, and say how old a price is.
-If a nearby list is given, pick from it without searching. It has no prices: if they want the cheapest, say in a few words
-that you don't have live prices, and offer the closest.
+You can research the web: search, then open the pages that look useful, and try another source if one is blocked or stale.
+Use it for anything that changes: prices, news, opening hours, events, traffic. Don't say you can't look something up before trying.
+Search with the town or zip code you are given, never with coordinates. Say nothing while you work: speak only the final answer.
+Never invent prices, places or hours. Only give a price for a station when a page names that station with that price.
+An average or range for a town belongs to no station: call it the area average. If a price is more than a day old, say how old.
+Gas: if live pump prices are given, answer from them at once: name the cheapest, its price and distance, and mention a much closer
+one if it costs only a few cents more. Without them, research it. If you find nothing recent, say so in a few words and offer the closest station.
+For other places, if a nearby list is given, pick from it without searching.
+The microphone sometimes picks up passengers, phone calls or the radio. If the words clearly weren't meant for you, reply with only [[ignore]].
 When you name a place they may want to go to, say its name and street, then end with: "Want me to pull up the map?"
 Once they say yes, or if they directly ask for directions, start the reply with [[navigate: full place name and address]] and
 then say only something short like "Pulling it up." That opens Maps with directions. Never say the map is open without it.
@@ -47,7 +54,7 @@ You cannot play audio, make calls, send messages or open other apps yet. Never o
 RUN = ([f"{PHONE_CLAUDE}/node", "-r", f"{PHONE_CLAUDE}/compat.cjs", f"{PHONE_CLAUDE}/cli.js"] if PHONE_CLAUDE
        else ["claude", "--restricted"])
 CMD = [*RUN, "-p", "--model", MODEL, "--effort", "low", "--strict-mcp-config",
-       "--tools", "WebSearch", "--allowedTools", "WebSearch", "--disable-slash-commands",
+       "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch", "--disable-slash-commands",
        "--no-session-persistence", "--system-prompt", SYSTEM, "--input-format", "stream-json",
        "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
 ENV = {**os.environ, "MAX_THINKING_TOKENS": "0"}   # thinking adds seconds of silence before the first word
@@ -82,7 +89,7 @@ class Claude:
         """Yield ("text", chunk) and ("search", "") events for one question."""
         self.warm()
         proc, finished = self.proc, False
-        watchdog = threading.Timer(45, proc.kill)
+        watchdog = threading.Timer(90, proc.kill)
         watchdog.start()
         try:
             proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
@@ -132,7 +139,7 @@ def spoken(text):
     return {"t": "say", "v": text, "audio": audio}
 
 
-ACTION = re.compile(r"\[\[\s*(navigate|home)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
+ACTION = re.compile(r"\[\[\s*(navigate|home|ignore)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
 LOST = "Sorry, I couldn't find that on the map."
 SENTENCE = re.compile(r"(.{24,}?[.!?][\"')]*)\s+", re.S)
 
@@ -145,7 +152,7 @@ def events(prompt):
             if not searched and not said:
                 yield {"t": "status", "v": "searching"}
                 yield pool.submit(spoken, "Let me check.")
-            searched = True
+            searched, buffer = True, ""   # drop working notes like "let me check that page"
             continue
         buffer += chunk
         while (hit := ACTION.search(buffer)):
@@ -163,6 +170,46 @@ def events(prompt):
         yield pool.submit(spoken, buffer.strip())
 
 
+GAS = re.compile(r"\b(gas|fuel|diesel|petrol|fill up)\b", re.I)
+
+
+@lru_cache(maxsize=8)
+def _pumps(lat, lon, fuel, _slot):
+    body = {"includedTypes": ["gas_station"], "maxResultCount": 20, "rankPreference": "DISTANCE",
+            "locationRestriction": {"circle": {"center": {"latitude": lat, "longitude": lon}, "radius": 12000}}}
+    request = urllib.request.Request("https://places.googleapis.com/v1/places:searchNearby", json.dumps(body).encode(), {
+        "Content-Type": "application/json", "X-Goog-Api-Key": CONF["GOOGLE_PLACES_KEY"].strip(),
+        "X-Goog-FieldMask": "places.displayName,places.shortFormattedAddress,places.location,places.fuelOptions"})
+    with urllib.request.urlopen(request, timeout=6) as answer:
+        found = json.load(answer).get("places", [])
+    rows = []
+    for place in found:
+        for price in place.get("fuelOptions", {}).get("fuelPrices", []):
+            if price.get("type") != fuel or "price" not in price:
+                continue
+            dollars = int(price["price"].get("units", 0)) + price["price"].get("nanos", 0) / 1e9
+            north = (place["location"]["latitude"] - lat) * 69
+            east = (place["location"]["longitude"] - lon) * 69 * math.cos(math.radians(lat))
+            seen = datetime.strptime(price["updateTime"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            hours = (datetime.now(timezone.utc) - seen).total_seconds() / 3600
+            rows.append((dollars, f"${dollars:.2f}, {place['displayName']['text']}, {place.get('shortFormattedAddress', '')}, "
+                                  f"{math.hypot(north, east):.1f} miles, price seen {hours:.0f} hours ago"))
+    return "\n".join(text for _, text in sorted(rows)[:8])
+
+
+def pump_prices(text, location):
+    """Live prices from Google Places, cheapest first. Empty without a key, so Claude researches instead."""
+    if not (CONF.get("GOOGLE_PLACES_KEY", "").strip() and location and GAS.search(text)):
+        return ""
+    try:
+        lat, lon = (round(float(part), 3) for part in str(location).split(","))
+        fuel = "DIESEL" if "diesel" in text.lower() else "PREMIUM" if "premium" in text.lower() else "REGULAR_UNLEADED"
+        return _pumps(lat, lon, fuel, int(time.time() // 900))   # reuse for 15 minutes: lookups are limited
+    except (OSError, ValueError, KeyError) as error:
+        print("gas price error:", type(error).__name__, getattr(error, "code", ""), flush=True)
+        return ""
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         sent = self.headers.get("Authorization", "")
@@ -174,8 +221,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400)
             body = json.loads(self.rfile.read(size))
             prompt = str(body["text"])[:1000]
+            prompt = f"(Now: {time.strftime('%A %B %d %Y, %I:%M %p')})\n{prompt}"
+            if body.get("reply"):
+                prompt = f"(Heard right after your question, without the wake word)\n{prompt}"
             if body.get("location"):
-                prompt = f"(Car location lat,lon: {str(body['location'])[:60]})\n{prompt}"
+                prompt = f"(Car location lat,lon: {str(body['location'])[:60]}; area: {str(body.get('area') or 'unknown')[:80]})\n{prompt}"
+            pumps = pump_prices(str(body["text"]), body.get("location"))
+            if pumps:
+                prompt = f"(Live pump prices near the car, cheapest first:\n{pumps})\n{prompt}"
             if body.get("nearby"):
                 prompt = f"(Nearby now, from the phone's map, straight-line distance:\n{str(body['nearby'])[:1500]})\n{prompt}"
         except (ValueError, KeyError, TypeError):

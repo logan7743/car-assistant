@@ -43,6 +43,7 @@ struct Dashboard: View {
 
             if welcome {
                 Text(greeting).font(.system(size: 46, weight: .medium, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, 24)   // the app opens upright for a moment, which is narrow
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else {
                 HStack(alignment: .bottom) {

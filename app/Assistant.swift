@@ -24,12 +24,15 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var request: SFSpeechAudioBufferRecognitionRequest?, task: SFSpeechRecognitionTask?
     private var pause: Timer?, refresh: Timer?
-    private var command = "", session = 0, armed = false, started = false
+    private var command = "", session = 0, armed = false, started = false, replyOnly = false, missed = "", lastHeard = Date.distantPast
+    private let geocoder = CLGeocoder()
+    private var area = "", areaAt: CLLocation?
     private var stream: Task<Void, Never>?, line = [(text: String, audio: Data?)](), streamDone = true, turn = 0
     private lazy var builtIn: AVSpeechSynthesisVoice? = AVSpeechSynthesisVoice.speechVoices()
         .filter { $0.language == "en-US" }.max { $0.quality.rawValue < $1.quality.rawValue }
     private let wake = try! NSRegularExpression(
-        pattern: "\\b(?:hey|hay|hi|okay|ok)[ ,]+(?:claude|clod|cloud|claud|clyde)\\b[ ,.]*", options: .caseInsensitive)
+        pattern: "\\b(?:(?:hey|hay|hi)[ ,]+(?:claude|claud|clod|cloud|clouds|clyde|clawed|claw|klaus|quad)|(?:okay|ok)[ ,]+claude)\\b[ ,.?!]*", options: .caseInsensitive)
+    private let almost = try! NSRegularExpression(pattern: "\\b(?:hey|hay)[ ,]+(\\w+)", options: .caseInsensitive)
 
     func start() {
         guard !started else { return }
@@ -78,9 +81,9 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     // MARK: Listening
 
-    private func idle() { armed = false; command = ""; state = .waiting; meter.target = 0; listen() }
-    private func beginCommand(_ patience: Double) {
-        armed = true; command = ""; heardText = ""; answer = ""; state = .listening; listen(); waitForSilence(patience)
+    private func idle() { armed = false; replyOnly = false; command = ""; state = .waiting; meter.target = 0; listen() }
+    private func beginCommand(_ patience: Double, replyOnly only: Bool = false) {
+        armed = true; replyOnly = only; command = ""; heardText = ""; answer = ""; state = .listening; listen(); waitForSilence(patience)
     }
     private func stopListening() {
         session += 1; pause?.invalidate(); refresh?.invalidate()
@@ -129,12 +132,19 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 if let result { self.heard(result.bestTranscription.formattedString) }
                 if mine == self.session, error != nil || result?.isFinal == true {
                     if let e = error as NSError? { self.log.notice("recognition ended: \(e.domain, privacy: .public) \(e.code)") }
-                    if self.armed && !self.command.isEmpty { self.send(self.command) } else { self.retry() }
+                    if self.armed && !self.command.isEmpty { self.finishCommand() } else { self.retry() }
                 }
             }
         }
         feed.request = r
-        refresh = Timer.scheduledTimer(withTimeInterval: 50, repeats: false) { _ in if !self.armed { self.listen() } }
+        renew(after: 50)
+    }
+    /// Recognition requests go stale after about a minute. Never swap one in the middle of someone's sentence.
+    private func renew(after wait: Double) {
+        refresh = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { _ in
+            guard !self.armed else { return }
+            if Date().timeIntervalSince(self.lastHeard) < 1.5 { self.renew(after: 1) } else { self.listen() }
+        }
     }
     private func retry(after wait: Double = 0.6) {
         stopListening(); let mine = session
@@ -143,36 +153,57 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
     }
     private func heard(_ text: String) {
+        lastHeard = Date()
+        let all = NSRange(text.startIndex..., in: text)
         if state == .waiting {
-            guard wake.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return }
+            guard wake.firstMatch(in: text, range: all) != nil else {
+                // Which word "Claude" was mistaken for, to tune the pattern above. Nothing else said is kept.
+                if let hit = almost.matches(in: text, range: all).last, let r = Range(hit.range(at: 1), in: text), missed != String(text[r]) {
+                    missed = String(text[r]); log.notice("not a wake: hey \(self.missed, privacy: .public)")
+                }
+                return
+            }
             armed = true; heardText = ""; answer = ""; state = .listening; waitForSilence(6)
             AudioServicesPlaySystemSound(1113)   // a chime, since Maps may be covering this app
         }
         guard state == .listening else { return }
         var spoken = text
-        if let hit = wake.matches(in: text, range: NSRange(text.startIndex..., in: text)).last,
-           let range = Range(hit.range, in: text) { spoken = String(text[range.upperBound...]) }
+        if let hit = wake.matches(in: text, range: all).last, let range = Range(hit.range, in: text) {
+            spoken = String(text[range.upperBound...]); replyOnly = false
+        }
         guard !spoken.isEmpty, spoken != command else { return }
-        command = spoken; heardText = spoken; waitForSilence(1.1)
+        command = spoken; heardText = spoken
+        // Wait longer when the sentence clearly isn't finished, so a pause for thought doesn't cut the question off.
+        let last = spoken.lowercased().split(separator: " ").last.map(String.init) ?? ""
+        let open: Set = ["the", "a", "an", "to", "for", "and", "or", "in", "on", "at", "of", "with", "me", "my", "is", "are", "find", "near", "um", "uh", "like", "so", "can", "you"]
+        waitForSilence(open.contains(last) ? 2.8 : 1.6)
     }
     private func waitForSilence(_ seconds: Double) {
         pause?.invalidate()
         pause = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
-            if self.command.isEmpty { self.idle() } else { self.send(self.command) }
+            self.finishCommand()
         }
+    }
+
+    /// After Claude asks something, only a short reply counts without the wake word. Longer talk is meant for someone else.
+    private func finishCommand() {
+        let words = command.split(separator: " ").count
+        if words == 0 || replyOnly && words > 7 { idle() } else { send(command, reply: replyOnly) }
     }
 
     // MARK: Asking and answering
 
-    func send(_ text: String) {
+    func send(_ text: String, reply: Bool = false) {
         stopListening(); stopAnswer()
         armed = false; heardText = text; answer = ""; state = .thinking; streamDone = false
         let mine = turn, info = Bundle.main.infoDictionary ?? [:]
         guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/ask") else { return }
-        var r = URLRequest(url: url, timeoutInterval: 50); r.httpMethod = "POST"
+        var r = URLRequest(url: url, timeoutInterval: 100); r.httpMethod = "POST"
         r.setValue("Bearer \(info["BrainToken"] as? String ?? "")", forHTTPHeaderField: "Authorization")
         var body = ["text": text]
         if let c = location?.coordinate { body["location"] = String(format: "%.4f,%.4f", c.latitude, c.longitude) }
+        if !area.isEmpty { body["area"] = area }
+        if reply { body["reply"] = "1" }
         stream = Task { @MainActor in
             do {
                 if let list = await self.nearby(text) { body["nearby"] = list }
@@ -184,6 +215,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     switch event.t {
                     case "say": self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) })
                     case "navigate": self.navigate(event.v, sorry: event.audio.flatMap { Data(base64Encoded: $0) })
+                    case "ignore": self.answer = ""; self.heardText = ""
                     case "home": Phone.open(app: "local.car.assistant")
                     case "error": throw URLError(.badServerResponse)
                     default: break
@@ -207,8 +239,10 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private func next() {
         guard state == .thinking || state == .speaking else { return }
         guard !line.isEmpty else {
-            // Finished: stay in the conversation for a moment so a follow-up needs no wake word.
-            if streamDone { player = nil; let last = answer; beginCommand(last.hasSuffix("?") ? 9 : 5); answer = last } else { state = .thinking }
+            // Listen without the wake word only when Claude just asked something. Otherwise it answers talk meant for others.
+            guard streamDone else { state = .thinking; return }
+            player = nil; let last = answer
+            if last.hasSuffix("?") { beginCommand(7, replyOnly: true); answer = last } else { idle() }
             return
         }
         let item = line.removeFirst()
@@ -272,6 +306,12 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         // Skip GPS jitter while parked: every published change redraws the screen.
         if let old = location, new.distance(from: old) < 3, abs(max(0, new.speed) - max(0, old.speed)) < 0.4 { return }
         location = new
+        if areaAt.map({ new.distance(from: $0) > 1500 }) ?? true, !geocoder.isGeocoding {
+            geocoder.reverseGeocodeLocation(new) { found, _ in   // web searches need a town, not coordinates
+                guard let p = found?.first else { return }
+                self.areaAt = new; self.area = [p.locality, p.administrativeArea, p.postalCode].compactMap { $0 }.joined(separator: ", ")
+            }
+        }
         if new.speed > 2, new.course >= 0 { heading = new.course }
     }
     func locationManager(_ m: CLLocationManager, didUpdateHeading h: CLHeading) {

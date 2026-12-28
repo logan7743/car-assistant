@@ -52,6 +52,7 @@ static void keep(id bt) {
     } }
 }
 int main(int n, char **v) { @autoreleasepool {
+    if (n > 1 && !strcmp(v[1], "power")) return charging() ? 0 : 1;   // for scripts: 0 while charging
     setvbuf(stdout, NULL, _IOLBF, 0);
     dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_NOW);
     id bt = [NSClassFromString(@"BluetoothManager") sharedInstance];

@@ -13,10 +13,12 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Bluetooth internet reconnecting by itself | Works after cutting the link with both phones nearby (3–4 seconds). Not yet tested by driving away and back |
 | The assistant restarting after a crash | Works |
 | Dashboard: map, speed, clock, now playing | Built and running |
-| Finding nearby places | The app got an answer to a gas question; not checked closely |
+| Finding nearby places | Works |
+| Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
+| Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
 | Opening Maps with directions | Built, not confirmed on the phone |
-| Saying "Hey Claude" | **Unconfirmed.** It didn't respond to a computer's speaker, and nobody has reported a successful try yet. The on-screen button also starts listening |
-| Surviving a full restart | **No.** The jailbreak must be loaded again from a computer. The services should then start by themselves, which is also untested |
+| Saying "Hey Claude" | Wakes the phone, but needed repeating. The newer matching here hasn't been tried by voice yet |
+| Surviving a full restart | **No.** The jailbreak must be loaded again from a computer. After a userspace restart (jailbreak still loaded) the brain and Bluetooth services came back by themselves |
 | Spotify control, calls, messages, WeChat, podcasts | Not built |
 
 ## What you need
