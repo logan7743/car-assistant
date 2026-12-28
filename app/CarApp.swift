@@ -64,7 +64,10 @@ struct Dashboard: View {
                     Welcome(name: Bundle.main.infoDictionary?["DriverName"] as? String ?? "").transition(.opacity.combined(with: .scale(scale: 1.06)))
                 } else {
                     if free && !moving {
-                        Buddy(calm: false, size: upright ? min(340, g.size.width - 30) : min(320, g.size.height - 30)).padding(.leading, upright ? 0 : 190).transition(.scale(scale: 0.6).combined(with: .opacity))
+                        let edge = g.safeAreaInsets, full = CGSize(width: g.size.width + edge.leading + edge.trailing, height: g.size.height + edge.top + edge.bottom)   // the whole glass is its stage
+                        Buddy(calm: false, size: upright ? min(340, g.size.width - 30) : min(320, g.size.height - 30), stage: full, home: CGSize(width: upright ? 0 : 95, height: 0))
+                            .frame(width: g.size.width, height: g.size.height).offset(x: (edge.trailing - edge.leading) / 2, y: (edge.bottom - edge.top) / 2)
+                            .transition(.asymmetric(insertion: .identity, removal: .opacity))
                     }
                     if upright { tall } else { wide }
                     if fullCall && !talking { CallScreen(upright: upright).transition(.opacity) }
@@ -89,6 +92,7 @@ struct Dashboard: View {
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.unread)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.working === nil)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.ready.count)
+        .onChange(of: music.playing) { Buddy.Turn.shared.dancing = $0 }
         .onChange(of: phone.call.ringing) { if $0 { car.callRings() } }
         .onChange(of: phone.call.state == "in a call") { if $0 { car.callRings() } }   // a call made or answered on the main phone may never ring here
         .onChange(of: phone.call.on) { if !$0 { car.callEnded() } }
@@ -102,7 +106,7 @@ struct Dashboard: View {
         .onChange(of: car.parked) { if !$0 { greet() } }
         .onAppear(perform: greet)
     }
-    private func greet() { welcome = true; DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
+    private func greet() { welcome = true; Buddy.Turn.shared.arrive(); DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
     /// Phone on its side: everything down the left, map on the right.
     private var wide: some View {
         HStack(alignment: .bottom) {
@@ -420,6 +424,7 @@ enum DevTools {
         if url.host == "at" { let n = text.split(separator: ",").compactMap { Double($0) }; if n.count == 2 { pretending = true; be(.init(latitude: n[0], longitude: n[1]), 0, 0, car) } }
         if url.host == "power" { car.pretendUnplugged = text == "off" ? true : nil; car.powerChanged() }
         if url.host == "buddy" { Buddy.Turn.shared.hidden = text == "none"; Buddy.Turn.shared.kind = Buddy.Kind(rawValue: text) ?? .plush }
+        if url.host == "arrive" { Buddy.Turn.shared.arrive() }
         if url.host == "speed" { pretending = true; be(car.location?.coordinate ?? .init(latitude: 41.5868, longitude: -93.6250), Double(text) ?? 0, 0, car) }
         if url.host == "drive" { drive(Double(text) ?? 13, car) }
         if url.host == "turn", let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
@@ -427,7 +432,7 @@ enum DevTools {
         }
         if url.host == "shot" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: shoot) }
     }
-    /// Draws the app's own layers. The map comes out empty, because the graphics chip draws it.
+    /// Draws the app's own layers at rest, without the map. tools/screen.m takes pictures of the real screen.
     private static func shoot() {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
         let file = URL(fileURLWithPath: "/var/mobile/Library/Caches/car-shot.png")

@@ -76,6 +76,7 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - To test the whole path without speaking, use the `DEV=1` build and its `car://ask` link, and watch `~/brain.log`. Go back to a normal build afterwards.
 - To see the app's screen without holding the phone, let the app draw its own layers into a picture (`car://shot`). The system screenshot calls returned nothing here. Fake calls and texts found overlaps that reading the code had not.
 - Layer drawings that work in a Mac preview can crash in the app: a view joins the window before it has a size. Start animations only after the first layout.
+- An app drawing its own layers into a picture shows them at rest, so it can't prove an animation works. On a jailbroken phone `CARenderServerRenderDisplay` copies the real screen (`tools/screen.m`; it needs the `com.apple.QuartzCore.global-capture` entitlement, or the picture is black). Look at a tiled strip of frames before calling an animation done.
 - Extra entitlements can break things: signed as a platform app, the app could no longer start web views.
 - After adding a service, check the crash reports in `/var/mobile/Library/Logs/CrashReporter`. A helper that restarts by itself hides its crashes, and here each one could also drop the Bluetooth internet.
 - "Couldn't do it before" may be out of date. Running Claude Code on iOS looked impossible until someone checked the older versions.
