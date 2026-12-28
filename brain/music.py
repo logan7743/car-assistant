@@ -94,7 +94,7 @@ def play(kind, words):
 def bluetooth(do):
     request = urllib.request.Request("http://127.0.0.1:%s/music" % os.environ.get("BRAIN_PORT", "8791"), json.dumps({"do": do}).encode(),
                                      {"Authorization": "Bearer " + CONF["BRAIN_TOKEN"].strip()})
-    with urllib.request.urlopen(request, timeout=8) as r:
+    with urllib.request.urlopen(request, timeout=20) as r:
         return json.load(r)
 
 

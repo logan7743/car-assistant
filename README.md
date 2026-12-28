@@ -16,7 +16,7 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Finding nearby places | Works |
 | Turn-by-turn directions on the Car screen (spoken or muted) | Follows a simulated route correctly on a Mac. **Not yet confirmed on the phone or in a car** |
 | Upright and sideways layouts | Built, **not checked on the phone yet** |
-| Seeing and controlling music on the main phone, any app, over Bluetooth | Link, app name and volume work. Play, pause and skip are **untested** |
+| Seeing and controlling music on the main phone, any app, over Bluetooth | Play and pause work, even when no music app was open. The sound comes from the main phone, meant for the car's own Bluetooth |
 | Spotify by name (`connect-spotify.sh`) | Built, **untested** |
 | Placing calls through the main phone | One test call connected. Not built into the assistant yet |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |

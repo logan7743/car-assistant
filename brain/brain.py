@@ -258,17 +258,31 @@ class Music:
         with open(self.log, "a") as f:
             f.write(json.dumps({"at": int(time.time()), "app": key[0], "title": key[1], "artist": key[2]}, ensure_ascii=False) + "\n")
 
+    def press(self, what):
+        self.changed.clear()
+        self.proc.stdin.write(what + "\n")
+        self.proc.stdin.flush()
+
     def do(self, what):
         if what != "status":
             if not self.proc or self.proc.poll() is not None or not self.now.get("connected"):
                 return {"problem": "the main phone's music link isn't connected"}
-            if what not in self.now.get("accepts", []):
+            # "play" is worth sending even when it isn't offered: like a car's play button, it can wake the last music app.
+            if what != "play" and what not in self.now.get("accepts", []):
                 return {**self.now, "problem": f"nothing on the main phone accepts {what} right now; open a music app there first"}
-            self.changed.clear()
-            self.proc.stdin.write(what + "\n")
-            self.proc.stdin.flush()
+            self.press(what)
             self.changed.wait(2)
             time.sleep(0.4)
+            if what == "play":   # the first press may only wake the app; press again once it says it's ready
+                until, pressed = time.time() + 10, 1
+                while self.now.get("state") != "playing" and time.time() < until:
+                    if "play" in self.now.get("accepts", []) and pressed < 4:
+                        self.press(what)
+                        pressed += 1
+                        time.sleep(1)
+                    time.sleep(0.25)
+                if self.now.get("state") != "playing":
+                    return {**self.now, "problem": "the main phone didn't start playing; open a music app there once"}
         return self.now or {"problem": "the main phone's music link isn't connected"}
 
 
