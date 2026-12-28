@@ -18,7 +18,8 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Upright and sideways layouts | Built, **not checked on the phone yet** |
 | Seeing and controlling music on the main phone, any app, over Bluetooth | Play and pause work, even when no music app was open. The sound comes from the main phone, meant for the car's own Bluetooth |
 | Spotify by name (`connect-spotify.sh`) | Built, **untested** |
-| Placing calls through the main phone | One test call connected. Not built into the assistant yet |
+| Calls through the main phone, over Bluetooth | A test call connected. Doing it by voice is built, **not tried yet** |
+| Texts through the main phone, over Bluetooth | Listing them works, once "Show Message Notifications" is on for this phone. Sending is built, **not tried yet**. Contacts are refused, so names are learned |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
 | Opening Maps with directions | Built, not confirmed on the phone |

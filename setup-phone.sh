@@ -7,7 +7,7 @@ cd "$(dirname "$0")"; HOME_DIR=/var/jb/var/mobile
 [ -f build/cc/cli.js ] || { echo "Run phone-claude/build.sh first" >&2; exit 1; }
 grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' .env || { echo "Run phone-claude/login.sh first" >&2; exit 1; }
 
-for t in btnet speechmodel openapp btmusic; do
+for t in btnet speechmodel openapp btmusic btphone; do
   xcrun --sdk iphoneos clang -O2 -fobjc-arc -target arm64-apple-ios16.0 -framework Foundation -framework CoreFoundation -framework CoreBluetooth "tools/$t.m" -o "build/$t"
   codesign -fs - --entitlements "tools/$t.entitlements" "build/$t"
 done
@@ -17,8 +17,8 @@ codesign -fs - --entitlements tools/usage.entitlements build/usage
 send() { COPYFILE_DISABLE=1 tar --no-xattrs -cf - "$@"; }   # uncompressed: the phone may have no gzip
 ./phone.sh 'mkdir -p ~/cc ~/assistant/brain ~/setup'
 send -C build/cc node NodeMobile cli.js package.json compat.cjs | ./phone.sh 'tar -xf - -C ~/cc'
-send -C brain brain.py music.py try.py | ./phone.sh 'tar -xf - -C ~/assistant/brain'
-send -C build btnet speechmodel usage openapp btmusic | ./phone.sh 'tar -xf - -C ~/setup'
+send -C brain brain.py music.py phone.py try.py | ./phone.sh 'tar -xf - -C ~/assistant/brain'
+send -C build btnet speechmodel usage openapp btmusic btphone | ./phone.sh 'tar -xf - -C ~/setup'
 send tools/strip.sh tools/local.car.btnet.plist tools/local.car.open.plist brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
 # The phone gets only what the brain needs. SSH_PASS stays on this computer.
 { grep -E '^(BRAIN_TOKEN|BRAIN_MODEL|GOOGLE_PLACES_KEY|AZURE_SPEECH_KEY|AZURE_SPEECH_REGION|AZURE_SPEECH_VOICE|CLAUDE_CODE_OAUTH_TOKEN)=' .env
@@ -28,6 +28,7 @@ send tools/strip.sh tools/local.car.btnet.plist tools/local.car.open.plist brain
 ./phone.sh --root "install -d -m 755 -o mobile -g mobile /var/jb/Applications/Car.app
 install -m 755 $HOME_DIR/setup/btnet /var/jb/usr/bin/btnet
 install -m 755 $HOME_DIR/setup/btmusic /var/jb/usr/bin/btmusic
+install -m 755 $HOME_DIR/setup/btphone /var/jb/usr/bin/btphone
 install -m 755 $HOME_DIR/setup/openapp /var/jb/usr/bin/openapp
 install -m 755 $HOME_DIR/setup/tools/strip.sh /var/jb/usr/bin/carstrip
 for s in tools/local.car.btnet brain/local.car.brain tools/local.car.open; do
