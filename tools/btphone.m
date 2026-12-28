@@ -92,7 +92,7 @@ static void put(Channel *c, NSData *d) {
 // MARK: calls (Hands-Free Profile)
 static BOOL changed;   // the main phone reported something about a call by itself
 static NSString *at(NSString *command, double wait) {
-    if ([[[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding] rangeOfString:@"RING|\\+CIEV: *[237]," options:NSRegularExpressionSearch].length) changed = YES;
+    if ([[[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding] rangeOfString:@"RING|\\+CCWA|\\+CIEV: *[2-7]," options:NSRegularExpressionSearch].length) changed = YES;
     hands.got.length = 0; put(hands, [[command stringByAppendingString:@"\r"] dataUsingEncoding:NSUTF8StringEncoding]);
     NSString *(^text)(void) = ^{ return [[NSString alloc] initWithData:hands.got encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding]; };
     until(wait, ^{ NSString *t = text(); return (BOOL)([t containsString:@"\r\nOK\r\n"] || [t containsString:@"ERROR"]); });
@@ -101,25 +101,36 @@ static NSString *at(NSString *command, double wait) {
 static NSString *handsfree(void) {
     if (hands.open) return nil;
     if (!(hands = open_(HANDSFREE))) return @"the main phone refused calls";
-    at(@"AT+BRSF=20", 2); at(@"AT+CIND=?", 2); at(@"AT+CIND?", 2); at(@"AT+CMER=3,0,0,1", 2); at(@"AT+CLIP=1", 2);
+    at(@"AT+BRSF=30", 2); at(@"AT+CIND=?", 2); at(@"AT+CIND?", 2); at(@"AT+CMER=3,0,0,1", 2); at(@"AT+CHLD=?", 2); at(@"AT+CLIP=1", 2); at(@"AT+CCWA=1", 2); at(@"AT+XAPL=05AC-0001-0100,7", 2);
     return nil;
 }
 static NSDictionary *callState(void) {   // 0 active, 1 held, 2 dialing, 3 ringing there, 4 ringing here, 5 waiting
     NSString *r = at(@"AT+CLCC", 2); NSArray *names = @[@"in a call", @"on hold", @"dialing", @"ringing", @"incoming", @"waiting"];
     NSRegularExpression *x = [NSRegularExpression regularExpressionWithPattern:@"\\+CLCC: *\\d+,\\d+,(\\d+),\\d+,\\d+(?:,\"([^\"]*)\",\\d+(?:,\"([^\"]*)\")?)?" options:0 error:nil];
-    NSTextCheckingResult *m = [x firstMatchInString:r options:0 range:NSMakeRange(0, r.length)];
-    if (!m) return @{@"state": @"no call"};
-    NSString *(^part)(int) = ^NSString *(int i) { return [m rangeAtIndex:i].location == NSNotFound ? @"" : [r substringWithRange:[m rangeAtIndex:i]]; };
     // The main phone sends the contact's name when it knows it, otherwise the number again. Invisible direction marks come with it.
     NSMutableCharacterSet *junk = [NSCharacterSet.controlCharacterSet mutableCopy]; [junk formUnionWithCharacterSet:NSCharacterSet.whitespaceCharacterSet]; [junk addCharactersInRange:NSMakeRange(0x2000, 0x70)]; [junk addCharactersInRange:NSMakeRange(0xa0, 1)];
-    return @{@"state": names[MIN(5, part(1).intValue)], @"number": part(2), @"name": [part(3) stringByTrimmingCharactersInSet:junk]};
+    NSMutableArray<NSMutableDictionary *> *all = [NSMutableArray array]; NSArray *order = @[@2, @3, @1, @1, @0, @0];   // with two calls, one that rings comes first, then dialing, talking, held
+    for (NSTextCheckingResult *m in [x matchesInString:r options:0 range:NSMakeRange(0, r.length)]) {
+        NSString *(^part)(int) = ^NSString *(int i) { return [m rangeAtIndex:i].location == NSNotFound ? @"" : [r substringWithRange:[m rangeAtIndex:i]]; };
+        int code = MIN(5, part(1).intValue); [all addObject:[@{@"state": names[code], @"number": part(2), @"name": [part(3) stringByTrimmingCharactersInSet:junk], @"order": order[code]} mutableCopy]];
+    }
+    if (!all.count) return @{@"state": @"no call"};
+    [all sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"order" ascending:YES]]];
+    NSMutableDictionary *first = all[0]; [first removeObjectForKey:@"order"];
+    if (all.count > 1) { first[@"other"] = [all[1][@"name"] length] ? all[1][@"name"] : all[1][@"number"]; first[@"other_state"] = all[1][@"state"]; }
+    return first;
 }
 static NSDictionary *calls(NSString *what, NSString *number) {
     NSString *problem = handsfree(); if (problem) return @{@"problem": problem};
     NSString *r = @"OK";
     if ([what isEqual:@"call"]) { if (![callState()[@"state"] isEqual:@"no call"]) return @{@"problem": @"there's already a call"}; r = at([NSString stringWithFormat:@"ATD%@;", number], 5); }
-    if ([what isEqual:@"answer"]) r = at(@"ATA", 4);
-    if ([what isEqual:@"hangup"]) r = at(@"AT+CHUP", 4);
+    // With two calls, CHLD decides: 0 turns the waiting one away, 1 ends this one and takes the other, 2 puts this one on hold and takes the other.
+    if (![what isEqual:@"status"] && ![what isEqual:@"call"]) {
+        NSDictionary *now = callState(); BOOL second = [now[@"state"] isEqual:@"waiting"], two = now[@"other"] != nil;
+        if ([what isEqual:@"answer"]) r = at(second ? @"AT+CHLD=2" : @"ATA", 4);
+        if ([what isEqual:@"swap"]) r = at(@"AT+CHLD=2", 4);
+        if ([what isEqual:@"hangup"]) r = at(second || [now[@"state"] isEqual:@"on hold"] ? @"AT+CHLD=0" : two ? @"AT+CHLD=1" : @"AT+CHUP", 4);
+    }
     if ([r containsString:@"ERROR"] || ![r containsString:@"OK"]) return @{@"problem": [what isEqual:@"hangup"] ? @"there's no call to end" : [what isEqual:@"answer"] ? @"nobody is calling" : @"the main phone refused"};
     if (![what isEqual:@"status"]) until(0.6, ^{ return NO; });
     return callState();
@@ -203,7 +214,19 @@ static NSDictionary *text(NSString *to, NSString *say) {
 
 static NSDictionary *run(NSString *what, NSArray<NSString *> *args, NSString *say) {
     NSString *arg = args.firstObject ?: @"";
-    BOOL call = [@[@"status", @"call", @"answer", @"hangup"] containsObject:what], msg = [@[@"messages", @"read", @"text"] containsObject:what];
+    BOOL call = [@[@"status", @"call", @"answer", @"hangup", @"swap"] containsObject:what], msg = [@[@"messages", @"read", @"text"] containsObject:what];
+    if (getenv("PROBE") && [what isEqual:@"at"]) {   // for development: raw commands, with everything the main phone says
+        NSString *p = handsfree(); if (p) return @{@"problem": p}; NSMutableArray *log = [NSMutableArray array];
+        for (NSString *a in args) {
+            if ([a hasPrefix:@"wait"]) { hands.got.length = 0; until([a substringFromIndex:4].doubleValue, ^{ return NO; }); [log addObject:@[a, [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding]]]; }
+            else [log addObject:@[a, at(a, 3)]];
+        }
+        return @{@"log": log};
+    }
+    if ([what isEqual:@"siri"]) {   // the main phone starts listening with its own microphone
+        NSString *p = handsfree(); if (p) return @{@"problem": p};
+        return [at(@"AT+BVRA=1", 4) containsString:@"OK"] ? @{@"listening": @YES} : @{@"problem": @"the main phone didn't start Siri"};
+    }
     if (!call && !msg) return @{@"problem": @"btphone serve | status | call | answer | hangup | messages | read | text"};
     if ([what isEqual:@"call"] || [what isEqual:@"text"]) {
         arg = [[arg componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ()-."]] componentsJoinedByString:@""];
@@ -236,7 +259,7 @@ static int serve(void) {
         if (!pump(0.2)) break;
         spin(0.005);
         NSString *heard = [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding];
-        if (changed || [heard rangeOfString:@"RING|\\+CIEV: *[237]," options:NSRegularExpressionSearch].length || (again && CFAbsoluteTimeGetCurrent() > again)) report();
+        if (changed || [heard rangeOfString:@"RING|\\+CCWA|\\+CIEV: *[2-7]," options:NSRegularExpressionSearch].length || (again && CFAbsoluteTimeGetCurrent() > again)) report();
         else hands.got.length = 0;
         fd_set r; FD_ZERO(&r); FD_SET(0, &r); struct timeval none = {0, 0};
         if (select(1, &r, 0, 0, &none) <= 0) continue;

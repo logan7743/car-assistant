@@ -43,6 +43,11 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - Do plain commands ("hang up", "pause", "next song") in the brain without asking Claude. They finish in about a second. Match the whole sentence, so "play some jazz" still goes to Claude.
 - Claude sometimes writes its answer before its last command and nothing after. If working notes are dropped, keep the last one and say it when nothing else follows, or the driver hears silence.
 - Nothing may talk over a phone call: announcements wait, and Claude stops speaking when a call rings.
+- Decide once who gets the driver's attention: ringing call, current call, next turn, Claude's answer, new messages, music. Everything lower waits in a queue and comes back. Interrupting Claude with a control request keeps the conversation, while killing the process loses it.
+- **Claude can say yes to itself.** After "Want me to read it?" the microphone caught the end of the question and took "read it" as the answer. With "Want me to send it?" that would send a message. Wait half a second after speaking, then ignore words that repeat the end of the question.
+- Apps on the main phone can be reached through Siri: announce Siri support with `AT+XAPL`, send `AT+BVRA=1` on the hands-free link, then speak the request from the dock. The main phone listens with its own microphone, so it must be close, and it may need to be unlocked. It answers OK even when nothing visible happens, so check what is playing before claiming success.
+- When sources disagree (cash at toll booths), have the model check a second one and say it isn't sure, with the choice that is safe either way.
+- Keep the words of private messages off the screen while they are read aloud.
 - Apple's notification service gives every app's notifications to the paired phone. Ask which app each one is from first, and request the words only for the apps the owner chose.
 - The main phone answers "forbidden" for texts until its owner turns on Show Message Notifications in Bluetooth settings. Here the switch was found after the first hands-free connection.
 - Don't rely on the prompt alone for sending. The brain keeps the draft and releases it only when the driver has spoken again and said yes. The model still has a shell, so this stops mistakes, not a determined attack.
@@ -54,6 +59,10 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 **Speed**
 - Measure first. iOS's `ps` can't see other processes, so use `tools/usage.c`. The dashboard went from 56% of a core to about 6% by moving its animated glow from drawn frames to Core Animation layers, dropping blur over the live map, and ignoring GPS jitter while parked. Rewriting it in another language would not have helped: the cost was in drawing.
 - Test over the connection the car will really have, not home Wi-Fi.
+
+**Power**
+- A dock app that keeps the screen and microphone on emptied the phone in about two and a half hours unplugged. An empty phone restarts without its jailbreak and needs a computer. Sleep when the charger goes, after a few minutes so a fuel stop doesn't count, but not while moving or on a call.
+- After the jailbreak was loaded again, all services started by themselves and Bluetooth internet was back in about 4 seconds.
 
 **Working on the phone**
 - Launch services in `/var/jb/Library/LaunchDaemons` load with the jailbreak. Run them as `mobile`, not root, with `KeepAlive` so they return after a crash. Then prove it by killing them.

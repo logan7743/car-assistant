@@ -10,10 +10,13 @@ import SwiftUI
             Dashboard().environmentObject(car).environmentObject(music).environmentObject(car.directions).environmentObject(phone)
                 .preferredColorScheme(.dark).persistentSystemOverlays(.hidden).defersSystemGestures(on: .all).statusBarHidden()
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if UIApplication.shared.applicationState == .active { Phone.dock(true) } }
+                    car.wokenByHand()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if UIApplication.shared.applicationState == .active, !car.parked { Phone.dock(true) } }
                 }
                 .onAppear { UIApplication.shared.isIdleTimerDisabled = true; music.start()
-                    phone.heard = music.heard; phone.arrived = { [weak phone] in if phone?.call.on != true { car.announceText(from: $0.from, app: $0.app) } }; car.asked = { [weak phone] in phone?.text = nil }; phone.start(); car.start()
+                    phone.heard = music.heard; phone.names = { [weak car] in car?.names = $0 }; phone.arrived = { [weak car] in car?.arrived($0) }
+                    car.call = { [weak phone] in phone?.call ?? .init() }; car.answerCall = { [weak phone] in phone?.answer() }; car.declineCall = { [weak phone] in phone?.hangUp() }
+                    phone.start(); car.start()
                 }
                 #if DEVTOOLS
                 .onOpenURL { DevTools.open($0, car, phone) }
@@ -56,13 +59,15 @@ struct Dashboard: View {
                 } else {
                     if upright { tall } else { wide }
                     if fullCall && !talking { CallScreen(upright: upright).transition(.opacity) }
-                    else if let t = phone.text {
-                        TextBanner(from: t.from, app: t.app, read: { phone.text = nil; car.readText(from: t.from, app: t.app) }, close: { phone.text = nil })
-                            .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upright ? .top : .topTrailing).transition(.move(edge: .top).combined(with: .opacity))
-                            .task(id: t) { try? await Task.sleep(nanoseconds: 30_000_000_000); if phone.text == t { phone.text = nil } }
+                    else if !car.unread.isEmpty && !phone.call.on {
+                        TextBanner(texts: car.unread, read: { car.readTexts(car.unread) }, close: car.forgetTexts)
+                            .padding(16).padding(.top, upright ? 128 : 0)   // under the clock or the next turn, never over it
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upright ? .top : .topTrailing).transition(.move(edge: .top).combined(with: .opacity))
+                            .task(id: car.unread) { try? await Task.sleep(nanoseconds: 45_000_000_000); if !Task.isCancelled { car.forgetTexts() } }
                     }
+                    if !fullCall && !talking { Waiting().padding(.bottom, upright ? 130 : 26).padding(.leading, upright ? 0 : 230).frame(maxHeight: .infinity, alignment: .bottom) }
                     if talking || car.state == .blocked {
-                        Conversation().padding(.horizontal, 24).padding(.bottom, upright ? 60 : 0).transition(.opacity.combined(with: .offset(y: 14)))
+                        Conversation().padding(.horizontal, 24).padding(.leading, !upright && directions.route != nil ? 310 : 0).padding(.trailing, !upright && directions.route != nil ? 84 : 0).padding(.bottom, upright ? 60 : 0).transition(.opacity.combined(with: .offset(y: 14)))
                     }
                 }
             }
@@ -72,16 +77,23 @@ struct Dashboard: View {
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: talking)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: directions.route)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: phone.call)
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: phone.text)
-        .onChange(of: phone.call.ringing) { if $0 { car.quiet() } }
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.unread)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.working === nil)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: car.ready.count)
+        .onChange(of: phone.call.ringing) { if $0 { car.callRings() } }
+        .onChange(of: phone.call.state == "in a call") { if $0 { car.callRings() } }   // a call made or answered on the main phone may never ring here
+        .onChange(of: phone.call.on) { if !$0 { car.callEnded() } }
         .animation(.easeInOut(duration: 0.9), value: welcome)
-        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
+        .overlay { if car.parked { Color.black.ignoresSafeArea().onTapGesture(perform: car.wokenByHand) } }   // black costs an OLED screen nothing
+        .onChange(of: car.parked) { if !$0 { greet() } }
+        .onAppear(perform: greet)
     }
+    private func greet() { welcome = true; DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
     /// Phone on its side: everything down the left, map on the right.
     private var wide: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
-                if directions.route != nil && !talking { TurnCard(); Spacer(minLength: 0); TripCard() } else { Clock(); Spacer(minLength: 0) }
+                if directions.route != nil { TurnCard(); Spacer(minLength: 0); if !talking { TripCard() } } else { if !talking { Clock() }; Spacer(minLength: 0) }
                 if phone.call.on { CallBar() } else if !talking && !music.title.isEmpty { MusicCard() }
             }
             .frame(width: 300, alignment: .leading).transition(.move(edge: .leading).combined(with: .opacity))
@@ -94,7 +106,7 @@ struct Dashboard: View {
     private var tall: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                if directions.route != nil && !talking { TurnCard() } else { Clock(); Spacer() }
+                if directions.route != nil { TurnCard() } else { Clock(); Spacer() }
                 if directions.route == nil { Speed(location: car.location) }
             }
             Spacer()
@@ -126,10 +138,11 @@ struct TurnCard: View {
 }
 
 struct Clock: View {
+    private static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .current)?.contains("a") == true ? "h:mm" : "H:mm"; return f }()
     var body: some View {
         TimelineView(.everyMinute) { t in
             VStack(alignment: .leading, spacing: 0) {
-                Text(t.date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute()))
+                Text(Self.time.string(from: t.date))
                     .font(.system(size: 68, weight: .medium, design: .rounded)).monospacedDigit().kerning(-1.5)
                 Text(t.date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
                     .font(.system(size: 17, weight: .medium, design: .rounded)).foregroundColor(.white.opacity(0.7))
@@ -186,6 +199,7 @@ struct Conversation: View {
         .animation(.easeOut(duration: 0.25), value: main).allowsHitTesting(false)
     }
     private var main: String {
+        if car.state == .speaking, let label = car.label { return label }
         if !car.answer.isEmpty { return car.answer }
         return car.state == .listening ? (car.heardText.isEmpty ? "I'm listening" : "") : "One moment"
     }
@@ -299,10 +313,17 @@ struct VoiceGlow: UIViewRepresentable {
 }
 
 struct CarMap: UIViewRepresentable {
+    /// Apple's terms ask apps to show its map label, so it stays unless the owner turns it off in .env.
+    private final class Map: MKMapView {
+        private let plain = Bundle.main.infoDictionary?["HideMapLabel"] as? Bool ?? false
+        private func tidy() { if plain { for v in subviews where ["Logo", "Attribution"].contains(where: String(describing: type(of: v)).contains) { v.isHidden = true; v.layer.opacity = 0 } } }
+        override func didAddSubview(_ v: UIView) { super.didAddSubview(v); tidy() }
+        override func layoutSubviews() { super.layoutSubviews(); tidy() }
+    }
     let location: CLLocation?, heading: Double, route: MKRoute?, upright: Bool
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MKMapView {
-        let map = MKMapView(); map.delegate = context.coordinator
+        let map = Map(); map.delegate = context.coordinator
         let look = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
         look.showsTraffic = true; look.pointOfInterestFilter = MKPointOfInterestFilter(including: [.gasStation, .evCharger, .parking])
         map.preferredConfiguration = look
@@ -365,9 +386,10 @@ enum DevTools {
     static func open(_ url: URL, _ car: Assistant, _ phone: MainPhone) {
         let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
         if url.host == "ask" { car.send(text) }
-        if url.host == "call" { phone.show(.init(state: text, name: "Sam Rivera", number: "555 010 0199", seconds: text == "in a call" ? 75 : nil)) }
-        if url.host == "text" { phone.text = text.isEmpty ? nil : .init(handle: "0", from: text); if !text.isEmpty { car.announceText(from: text) } }
+        if url.host == "call" { phone.pretending = text != "no call"; phone.show(.init(state: text, name: "Sam Rivera", number: "555 010 0199", seconds: text == "in a call" ? 75 : nil)) }
+        if url.host == "text" { if text.isEmpty { car.forgetTexts() } else { car.arrived(.init(handle: UUID().uuidString, from: text)) } }
         if url.host == "at" { let n = text.split(separator: ",").compactMap { Double($0) }; if n.count == 2 { pretending = true; be(.init(latitude: n[0], longitude: n[1]), 0, 0, car) } }
+        if url.host == "power" { car.pretendUnplugged = text == "off" ? true : nil; car.powerChanged() }
         if url.host == "drive" { drive(Double(text) ?? 13, car) }
         if url.host == "turn", let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: text == "tall" ? .portrait : .landscapeRight)) { _ in }

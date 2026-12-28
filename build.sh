@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compile the app and ad-hoc sign it. The result only runs on a jailbroken phone.
 set -euo pipefail
-cd "$(dirname "$0")"; while IFS='=' read -r k v; do case "$k" in BRAIN_URL|BRAIN_TOKEN|DRIVER_NAME) export "$k=$v";; esac; done < .env
+cd "$(dirname "$0")"; while IFS='=' read -r k v; do case "$k" in BRAIN_URL|BRAIN_TOKEN|DRIVER_NAME|HIDE_MAP_LABEL) export "$k=$v";; esac; done < .env
 OUT=build/Car.app; rm -rf "$OUT"; mkdir -p "$OUT"
 xcrun --sdk iphoneos swiftc -O ${DEV:+-D DEVTOOLS} -swift-version 5 -parse-as-library -target arm64-apple-ios16.0 \
   -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" app/*.swift -o "$OUT/Car"
@@ -19,7 +19,7 @@ plistlib.dump({
     "NSSpeechRecognitionUsageDescription": "Turns your request into text.",
     "NSLocationWhenInUseUsageDescription": "Shows the map and finds places near you.",
     "NSLocalNetworkUsageDescription": "Talks to your Claude brain.",
-    "DriverName": os.environ.get("DRIVER_NAME", ""),
+    "DriverName": os.environ.get("DRIVER_NAME", ""), "HideMapLabel": os.environ.get("HIDE_MAP_LABEL") == "1",
     "BrainURL": os.environ["BRAIN_URL"], "BrainToken": os.environ["BRAIN_TOKEN"],
     **({"CFBundleURLTypes": [{"CFBundleURLName": "local.car.assistant", "CFBundleURLSchemes": ["car"]}]} if os.environ.get("DEV") else {}),
 }, open(sys.argv[1], "wb"))

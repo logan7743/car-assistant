@@ -10,7 +10,11 @@ final class Navigator: NSObject, ObservableObject {
     @Published private(set) var left = 0.0          // metres to the destination
     @Published var muted = UserDefaults.standard.bool(forKey: "muteDirections") { didSet { UserDefaults.standard.set(muted, forKey: "muteDirections"); if muted { player?.stop() } } }
     var secondsLeft: Double { guard let route, route.distance > 0 else { return 0 }; return route.expectedTravelTime * min(1, left / route.distance) }
-    var busy: () -> Bool = { false }                // true while the driver and Claude are talking
+    var room: (Double) -> Bool = { _ in true }      // asks Claude to pause for this many seconds; false while the driver is speaking
+    var onCall: () -> Bool = { false }
+    /// A turn is seconds away, so nothing else should start talking.
+    var turnSoon: Bool { route != nil && toTurn < max(60, speed * 9) }
+    private var speed = 0.0
     var log: (String) -> Void = { _ in }
 
     struct Turn { let at: Double, text: String }    // distance along the route, and what to do there
@@ -71,8 +75,8 @@ final class Navigator: NSObject, ObservableObject {
         if left < 35 { say("You've arrived at \(name)."); log("arrived"); return end() }
         guard let next = turns.first(where: { $0.at > best.at + 8 }) else { instruction = "Arrive at \(name)"; toTurn = left; return }
         instruction = next.text; toTurn = next.at - best.at
-        let speed = max(0, here.speed), key = "\(Int(next.at))"
-        if toTurn < max(45, speed * 6) { if said.insert(key + "now").inserted { said.insert(key + "soon"); say(next.text + ".") } }
+        speed = max(0, here.speed); let key = "\(Int(next.at))"
+        if toTurn < max(45, speed * 6) { if said.insert(key + "now").inserted { said.insert(key + "soon"); say(next.text + ".", urgent: true) } }
         else if toTurn < max(300, speed * 32), said.insert(key + "soon").inserted { say("In \(Self.spoken(toTurn)), \(next.text.prefix(1).lowercased() + next.text.dropFirst()).") }
     }
 
@@ -100,14 +104,17 @@ final class Navigator: NSObject, ObservableObject {
         return side == nil ? "arrow.up" : side! ? "arrow.turn.up.left" : "arrow.turn.up.right"
     }
 
-    /// Spoken in Claude's voice when it arrives in time, otherwise in the phone's own.
-    func say(_ text: String) {
+    /// Spoken in Claude's voice when it arrives in time, otherwise in the phone's own. Claude pauses for it.
+    /// On a call only the turn itself is spoken, quietly. While the driver is talking there is just a sound.
+    func say(_ text: String, urgent: Bool = false) {
         log("direction: \(text)")
-        guard !muted, !busy() else { return }
+        guard !muted, urgent || !onCall() else { return }
         Task { @MainActor in
-            if let audio = await Self.speech(text), !self.busy(), let p = try? AVAudioPlayer(data: audio) { self.player = p; if p.play() { return } }
-            guard !self.busy(), !self.muted else { return }
-            self.voice.speak(AVSpeechUtterance(string: text))
+            let audio = await Self.speech(text), p = audio.flatMap { try? AVAudioPlayer(data: $0) }
+            guard !self.muted else { return }
+            guard self.room((p?.duration ?? Double(text.count) * 0.075) + 0.4) else { return AudioServicesPlaySystemSound(1057) }
+            if let p { self.player = p; p.volume = self.onCall() ? 0.35 : 1; if p.play() { return } }
+            let words = AVSpeechUtterance(string: text); words.volume = self.onCall() ? 0.35 : 1; self.voice.speak(words)
         }
     }
     private static func speech(_ text: String) async -> Data? { await Brain.post("/speak", ["text": text], wait: 2.5) }

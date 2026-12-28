@@ -9,7 +9,7 @@ enum CarState { case starting, waiting, listening, thinking, speaking, blocked }
 
 /// Listens for "Hey Claude", streams the question to the brain, and plays the answer as it arrives.
 final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
-    @Published var state = CarState.starting { didSet { feed.metering = state == .listening; if state != oldValue { log.notice("state \(String(describing: self.state), privacy: .public)") } } }
+    @Published var state = CarState.starting { didSet { feed.metering = state == .listening; if state != oldValue { settle(from: oldValue); log.notice("state \(String(describing: self.state), privacy: .public)") } } }
     @Published var heardText = ""
     @Published var answer = ""
     let directions = Navigator()
@@ -26,7 +26,25 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var command = "", session = 0, armed = false, started = false, replyOnly = false, missed = "", lastHeard = Date.distantPast
     private let geocoder = CLGeocoder()
     private var area = "", areaAt: CLLocation?
-    private var stream: Task<Void, Never>?, line = [(text: String, audio: Data?)](), streamDone = true, turn = 0
+    private var asked = "", line = [Line](), playing: Line?, paused = false, current: Ask?
+    private typealias Line = (text: String, audio: Data?)
+    /// One question to Claude. It keeps running when it has to give up the screen, and its answer waits for a good moment.
+    final class Ask {
+        let question: String
+        var label: String?   // shown in place of the words, which are only for the ears
+        var away = false, done = false, dropped = false, stream: Task<Void, Never>?
+        fileprivate var kept = [(text: String, audio: Data?)]()
+        init(_ q: String) { question = q }
+    }
+    /// Claude is still busy with this in the background.
+    @Published private(set) var working: Ask?
+    /// Finished while the driver was busy; said as soon as nothing more important is going on.
+    @Published private(set) var ready = [Ask]()
+    @Published private(set) var unread = [MainPhone.NewText]()
+    var call: () -> MainPhone.Call = { .init() }, answerCall: () -> Void = {}, declineCall: () -> Void = {}
+    /// Names of people, so the speech recogniser can hear them.
+    var names = [String]()
+    private var checking = false, waitingSince: Date?
     private lazy var builtIn: AVSpeechSynthesisVoice? = AVSpeechSynthesisVoice.speechVoices()
         .filter { $0.language == "en-US" }.max { $0.quality.rawValue < $1.quality.rawValue }
     private let wake = try! NSRegularExpression(
@@ -37,13 +55,15 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         guard !started else { return }
         started = true
         voice.delegate = self; places.delegate = self
-        directions.busy = { [weak self] in [.listening, .thinking, .speaking].contains(self?.state ?? .waiting) }
+        directions.room = { [weak self] in self?.makeRoom($0) ?? true }; directions.onCall = { [weak self] in self?.call().on ?? false }
         directions.log = { [weak self] in self?.log.notice("state nav \($0, privacy: .public)") }
         places.desiredAccuracy = kCLLocationAccuracyBestForNavigation; places.activityType = .automotiveNavigation
         places.allowsBackgroundLocationUpdates = true; places.pausesLocationUpdatesAutomatically = false; places.headingFilter = 5
         places.requestWhenInUseAuthorization(); places.startUpdatingLocation(); places.startUpdatingHeading()
         let note = NotificationCenter.default
         note.addObserver(self, selector: #selector(audioChanged), name: .AVAudioEngineConfigurationChange, object: nil)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        note.addObserver(self, selector: #selector(powerChanged), name: UIDevice.batteryStateDidChangeNotification, object: nil); powerChanged()
         note.addObserver(self, selector: #selector(interrupted), name: AVAudioSession.interruptionNotification, object: nil)
         meter.source = { [weak self] in
             guard let self, self.state == .speaking, let p = self.player, p.isPlaying else { return nil }
@@ -59,10 +79,49 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
     }
 
+    // MARK: Parked
+    /// The car is off: no microphone, no GPS, and the screen may sleep. A dock that stays awake empties the battery in a few hours,
+    /// and an empty phone loses its jailbreak until someone connects it to a computer.
+    @Published private(set) var parked = false
+    private var parking: Timer?, parkedAt = Date.distantPast
+    var pretendUnplugged: Bool?   // a test is faking the charger
+    private var unplugged: Bool { pretendUnplugged ?? (UIDevice.current.batteryState == .unplugged) }
+
+    /// Called when the charger comes or goes, and when someone wakes the screen by hand.
+    @objc func powerChanged() {
+        DispatchQueue.main.async {
+            self.parking?.invalidate()
+            if self.unplugged { self.parkSoon(self.pretendUnplugged == nil ? 180 : 5) }   // long enough to stop for fuel
+            else { self.unpark() }
+        }
+    }
+    /// Leaving the dock's kiosk mode makes the app active again for a moment, which isn't someone waking it.
+    func wokenByHand() { if parked, Date().timeIntervalSince(parkedAt) > 10 { unpark() }; powerChanged() }
+    private func parkSoon(_ wait: Double) {
+        parking = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { _ in
+            guard self.unplugged, !self.parked else { return }
+            // A cable that slips out on the road, a call, or an answer still coming all keep the dock awake.
+            let busy = self.call().on || (self.location?.speed ?? 0) > 2 || self.working != nil || ![.waiting, .blocked].contains(self.state)
+            if busy { self.parkSoon(60) } else { self.park() }
+        }
+    }
+    private func park() {
+        log.notice("state parked"); parked = true; parkedAt = Date()
+        stopListening(); stopMicrophone(); try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        places.stopUpdatingLocation(); places.stopUpdatingHeading()
+        Phone.dock(false) { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+    private func unpark() {
+        guard parked else { return }
+        log.notice("state awake again"); parked = false; UIApplication.shared.isIdleTimerDisabled = true
+        if Date().timeIntervalSince(parkedAt) > 1800 { directions.end() }
+        places.startUpdatingLocation(); places.startUpdatingHeading(); Phone.dock(true); idle()
+    }
+
     func tapTalk() {
         switch state {
         case .waiting, .blocked, .starting: beginCommand(6)
-        default: stopAnswer(); idle()
+        default: stopAnswer(); offered = []; idle()
         }
     }
 
@@ -76,14 +135,24 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     @objc private func interrupted(_ note: Notification) {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
-        DispatchQueue.main.async { self.stopAnswer(); self.stopMicrophone(); self.idle() }
+        DispatchQueue.main.async { self.stepAside(); self.stopMicrophone(); self.idle() }
     }
 
     // MARK: Listening
 
     private func idle() { armed = false; replyOnly = false; command = ""; state = .waiting; meter.target = 0; listen() }
     private func beginCommand(_ patience: Double, replyOnly only: Bool = false) {
-        armed = true; replyOnly = only; command = ""; heardText = ""; answer = ""; state = .listening; listen(); waitForSilence(patience)
+        armed = true; replyOnly = only; command = ""; heardText = ""; answer = ""; state = .listening; waitForSilence(patience)
+        guard only else { return listen() }
+        // Claude just asked something. Let its own voice die away first, or "Want me to send it?" is heard as "send it".
+        stopListening(); waitForSilence(patience); let mine = session
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if mine == self.session, self.state == .listening { self.replyFrom = Date(); self.listen(); self.waitForSilence(patience) } }
+    }
+    private var replyFrom = Date.distantPast
+    private static func plain(_ s: String) -> String { s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ") }
+    /// The last words of Claude's own question, coming back through the microphone.
+    private func isEcho(_ words: String) -> Bool {
+        replyOnly && Date().timeIntervalSince(replyFrom) < 1.5 && (" " + Self.plain(asked) + " ").contains(" " + Self.plain(words) + " ")
     }
     private func stopListening() {
         session += 1; pause?.invalidate(); refresh?.invalidate()
@@ -114,6 +183,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
     private func listen() {
         stopListening()
+        guard !parked else { return }
         // Only ever recognise speech on the phone. Otherwise iOS streams everything the microphone hears to Apple,
         // and refuses to while another app is on screen.
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
@@ -123,7 +193,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
         do { try startMicrophone() } catch { log.error("microphone: \(error.localizedDescription, privacy: .public)"); return retry() }
         let r = SFSpeechAudioBufferRecognitionRequest()
-        r.shouldReportPartialResults = true; r.contextualStrings = ["Hey Claude", "Claude"]
+        r.shouldReportPartialResults = true; r.contextualStrings = ["Hey Claude", "Claude"] + names
         r.requiresOnDeviceRecognition = true
         request = r; let mine = session
         task = recognizer.recognitionTask(with: r) { result, error in
@@ -155,6 +225,12 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private func heard(_ text: String) {
         lastHeard = Date()
         let all = NSRange(text.startIndex..., in: text)
+        if state == .waiting, call().ringing, let last = text.lowercased().split(separator: " ").suffix(4).map(String.init).joined(separator: " ") as String?,
+           last.range(of: "\\b(don't|do not|not|didn't|never)\\b", options: .regularExpression) == nil {
+            // While it rings, a single word is enough.
+            if last.range(of: "\\b(answer|pick up|accept)\\b", options: .regularExpression) != nil { log.notice("state call answered by voice"); answerCall(); return listen() }
+            if last.range(of: "\\b(decline|reject|ignore)\\b", options: .regularExpression) != nil { log.notice("state call declined by voice"); declineCall(); return listen() }
+        }
         if state == .waiting {
             guard wake.firstMatch(in: text, range: all) != nil else {
                 // Which word "Claude" was mistaken for, to tune the pattern above. Nothing else said is kept.
@@ -172,6 +248,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             spoken = String(text[range.upperBound...]); replyOnly = false
         }
         guard !spoken.isEmpty, spoken != command else { return }
+        if isEcho(spoken) { log.notice("state ignored its own voice"); return }
         command = spoken; heardText = spoken
         // Wait longer when the sentence clearly isn't finished, so a pause for thought doesn't cut the question off.
         let last = spoken.lowercased().split(separator: " ").last.map(String.init) ?? ""
@@ -188,42 +265,116 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// After Claude asks something, only a short reply counts without the wake word. Longer talk is meant for someone else.
     private func finishCommand() {
         let words = command.split(separator: " ").count
-        if let message = offered {   // "Want me to read it?" is answered here, so Claude gets a whole request
-            offered = nil
+        if !offered.isEmpty {   // "Want me to read it?" is answered here, so Claude gets a whole request
+            let message = offered; offered = []
             if replyOnly {
-                if command.range(of: "\\b(yes|yeah|yep|yup|sure|ok|okay|read|please|go ahead)\\b", options: [.regularExpression, .caseInsensitive]) != nil, words < 8 { return readText(from: message.from, app: message.app) }
+                if command.range(of: "\\b(yes|yeah|yep|yup|sure|ok|okay|read|please|go ahead)\\b", options: [.regularExpression, .caseInsensitive]) != nil, words < 8 { return readTexts(message) }
+                unread.removeAll { t in message.contains { $0.handle == t.handle } }   // "no" also puts the banner away
                 return idle()
             }
         }
         if words == 0 || replyOnly && words > 7 { idle() } else { send(command, reply: replyOnly) }
     }
 
-    // MARK: Texts
+    // MARK: Taking turns
+    // Who gets the driver's attention, most important first: a ringing call, the call itself, the next turn, Claude's answer, new messages, music.
+    // Nothing is lost when it has to wait: answers and messages queue up and come out one at a time.
 
-    private var offered: (from: String, app: String?)?
-    func announceText(from who: String, app: String? = nil) {
-        guard state == .waiting else { return AudioServicesPlaySystemSound(1007) }   // mid-conversation: only a sound and the banner
-        AudioServicesPlaySystemSound(1007)
-        let words = "New \(app.map { $0 + " message" } ?? "text") from \(who.rangeOfCharacter(from: .letters) == nil ? "a number I don't know" : who). Want me to read it?"
-        Task { @MainActor in
-            let audio = await Brain.post("/speak", ["text": words], wait: 4)
-            guard let audio, self.state == .waiting else { return }   // no good voice, no interruption: the banner is enough
-            self.offered = (who, app); self.announce(words, audio)
+    private var offered = [MainPhone.NewText]()
+    func arrived(_ text: MainPhone.NewText) {
+        unread.append(text)
+        if !call().on && state == .waiting { AudioServicesPlaySystemSound(1007) }
+        check(after: 2.5)   // two messages in a row are offered together
+    }
+    func forgetTexts() { unread = [] }
+
+    /// A call starts ringing: stop talking and listening at once, and keep whatever Claude was doing.
+    func callRings() { stepAside(); listen() }
+    func callEnded() {
+        if ready.isEmpty { Task { _ = await Brain.post("/music", ["do": "unhush"], wait: 5) } }   // otherwise after Claude's answer
+        check(after: 1.5)
+    }
+
+    /// Puts the current question in the background without cancelling it.
+    private func stepAside() {
+        if let ask = current {
+            ask.away = true; ask.kept = (playing.map { [$0] } ?? []) + line   // the sentence that was cut off is said again
+            if ask.done { if !ask.kept.isEmpty { ready.append(ask) } } else { working = ask }
+        }
+        told.subtract(offered.map(\.handle))   // the offer was cut off, so it is made again later
+        current = nil; offered = []; silence()
+        if [.listening, .thinking, .speaking].contains(state) { idle() }
+    }
+    /// Says the next waiting thing if the moment is right, and otherwise looks again soon.
+    private func check(after wait: Double = 0.8) {
+        guard !checking else { return }
+        checking = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+            self.checking = false
+            guard !self.ready.isEmpty || !self.unread.isEmpty && !self.announced else { self.waitingSince = nil; return }
+            guard self.state == .waiting, !self.call().on, !self.directions.turnSoon else { self.waitingSince = nil; return self.check() }
+            // Prefer a gap in the conversation, but the radio may never leave one.
+            let since = self.waitingSince ?? Date(); self.waitingSince = since
+            guard Date().timeIntervalSince(self.lastHeard) > 1.5 || Date().timeIntervalSince(since) > 15 else { return self.check() }
+            self.waitingSince = nil
+            if !self.ready.isEmpty {
+                let ask = self.ready.removeFirst(); self.stopListening(); ask.away = false; self.current = ask
+                self.heardText = ask.question; self.line = ask.kept; ask.kept = []; self.state = .speaking
+                AudioServicesPlaySystemSound(1113); self.next()
+            } else { self.offerTexts() }
         }
     }
-    /// Someone is calling: stop talking and listening for a reply, so the ringing screen has the driver's attention.
-    func quiet() { if [.listening, .thinking, .speaking].contains(state) { stopAnswer(); offered = nil; idle() } }
-    func readText(from who: String, app: String? = nil) {
-        send(app.map { "Read me the newest \($0) message, from \(who)." } ?? "Read me the newest text in my inbox, from \(who), then ask if I want to reply.")
+    private var announced: Bool { unread.allSatisfy { told.contains($0.handle) } }
+    private var told = Set<String>()
+    private func offerTexts() {
+        let new = unread.filter { !told.contains($0.handle) }; told.formUnion(new.map(\.handle))
+        let words = Self.offer(new)
+        Task { @MainActor in
+            let audio = await Brain.post("/speak", ["text": words], wait: 4)
+            guard let audio else { return }   // no good voice, no interruption: the banner is enough
+            guard self.state == .waiting, !self.call().on else { self.told.subtract(new.map(\.handle)); return self.check() }
+            self.offered = new; self.announce(words, audio)
+        }
+    }
+    static func offer(_ new: [MainPhone.NewText]) -> String {
+        var who = [String](); for t in new { let n = t.from.rangeOfCharacter(from: .letters) == nil ? "a number I don't know" : t.from; if !who.contains(n) { who.append(n) } }
+        if new.count == 1 { return "New \(new[0].app.map { $0 + " message" } ?? "text") from \(who[0]). Want me to read it?" }
+        let list = who.count > 2 ? "\(who[0]) and \(who.count - 1) others" : who.joined(separator: " and ")
+        return "\(new.count) new messages, from \(list). Want me to read them?"
+    }
+    func readTexts(_ which: [MainPhone.NewText]) {
+        unread.removeAll { t in which.contains { $0.handle == t.handle } }
+        let list = which.map { "\($0.app ?? "text") from \($0.from)" }.joined(separator: "; ")
+        send(which.count == 1 && which[0].app == nil ? "Read me the newest text in my inbox, from \(which[0].from), then ask if I want to reply." : "Read me my newest messages, oldest first: \(list).",
+             shown: which.count == 1 ? "Read my message" : "Read my messages", label: which.count == 1 ? "Reading your message" : "Reading your messages")
+    }
+    /// Music on the main phone waits while the driver and Claude talk.
+    private func settle(from old: CarState) {
+        let talking: (CarState) -> Bool = { [.listening, .thinking, .speaking].contains($0) }
+        if talking(state) != talking(old), !call().on { let on = talking(state); Task { _ = await Brain.post("/music", ["do": on ? "hush" : "unhush"], wait: 5) } }
+        if state == .waiting, !ready.isEmpty || !announced { check() }
+    }
+    /// A turn is close: Claude pauses for it and carries on afterwards. Returns NO when the driver is speaking, who shouldn't be talked over.
+    func makeRoom(_ seconds: Double) -> Bool {
+        if state == .listening { return false }
+        guard state == .speaking else { return true }
+        paused = true; player?.pause(); voice.pauseSpeaking(at: .immediate)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            guard self.paused else { return }
+            self.paused = false
+            if self.voice.isPaused { self.voice.continueSpeaking() } else if self.player?.play() != true { self.next() }
+        }
+        return true
     }
 
     // MARK: Asking and answering
 
-    var asked: () -> Void = {}   // a question is on its way to Claude
-    func send(_ text: String, reply: Bool = false) {
-        stopListening(); stopAnswer(); offered = nil; asked()
-        armed = false; heardText = text; answer = ""; state = .thinking; streamDone = false
-        let mine = turn, info = Bundle.main.infoDictionary ?? [:]
+    /// Shown while Claude reads private messages aloud.
+    var label: String? { current?.label }
+    func send(_ text: String, reply: Bool = false, shown: String? = nil, label: String? = nil) {
+        stopListening(); stopAnswer(); offered = []
+        armed = false; heardText = shown ?? text; answer = ""
+        let ask = Ask(shown ?? text), info = Bundle.main.infoDictionary ?? [:]; ask.label = label; current = ask; state = .thinking
         guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/ask") else { return }
         var r = URLRequest(url: url, timeoutInterval: 100); r.httpMethod = "POST"
         r.setValue("Bearer \(info["BrainToken"] as? String ?? "")", forHTTPHeaderField: "Authorization")
@@ -231,21 +382,24 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         if let c = location?.coordinate { body["location"] = String(format: "%.4f,%.4f", c.latitude, c.longitude) }
         if !area.isEmpty { body["area"] = area }
         if reply { body["reply"] = "1" }
+        if let before = working { body["during"] = before.question }
         if directions.route != nil {
             body["trip"] = "to \(directions.name), \(Navigator.short(directions.left)) and \(Int(directions.secondsLeft / 60)) minutes left, next: \(directions.instruction) in \(Navigator.short(directions.toTurn)), spoken directions \(directions.muted ? "off" : "on")"
         }
-        stream = Task { @MainActor in
+        ask.stream = Task { @MainActor in
             do {
                 if let list = await self.nearby(text) { body["nearby"] = list }
                 r.httpBody = try JSONSerialization.data(withJSONObject: body)
                 let (bytes, response) = try await URLSession.shared.bytes(for: r)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
                 for try await raw in bytes.lines {
-                    guard mine == self.turn, let event = try? JSONDecoder().decode(Event.self, from: Data(raw.utf8)) else { continue }
+                    guard !ask.dropped, let event = try? JSONDecoder().decode(Event.self, from: Data(raw.utf8)) else { continue }
                     switch event.t {
-                    case "say": self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) })
+                    case "say": self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) }, ask)
+                    case "wait": if !ask.away { self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) }, ask) }   // "still working on it" is only for someone waiting
+                    case "replaced": ask.dropped = true; ask.kept = []
                     case "navigate": self.navigate(event.v, sorry: event.audio.flatMap { Data(base64Encoded: $0) })
-                    case "ignore": self.answer = ""; self.heardText = ""
+                    case "ignore": if !ask.away { self.answer = ""; self.heardText = "" }
                     case "end": self.directions.end()
                     case "mute": self.directions.muted = true
                     case "unmute": self.directions.muted = false
@@ -254,31 +408,41 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     default: break
                     }
                 }
-            } catch {
-                guard mine == self.turn else { return }
-                self.enqueue("I can't reach Claude right now.", nil)
-            }
-            guard mine == self.turn else { return }
-            self.streamDone = true
-            if self.state != .speaking || self.line.isEmpty && !self.isTalking { self.next() }
+            } catch { if !ask.dropped { self.enqueue("I can't reach Claude right now.", nil, ask) } }
+            ask.done = true
+            if self.working === ask { self.working = nil }
+            if ask.away, !ask.kept.isEmpty { self.ready.append(ask); self.check() }
+            if self.current === ask, self.state != .speaking || self.line.isEmpty && !self.isTalking { self.next() }
         }
+        // A long job moves to the background, so the driver gets the screen, the music and "Hey Claude" back while Claude works.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9) { self.release(ask) }
     }
-    private var isTalking: Bool { player?.isPlaying == true || voice.isSpeaking }
+    private func release(_ ask: Ask) {
+        guard current === ask, !ask.done else { return }
+        if state == .thinking && line.isEmpty && !isTalking { log.notice("state question moved to the background"); stepAside() }
+        else { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.release(ask) } }
+    }
+    private var isTalking: Bool { paused || player?.isPlaying == true || voice.isSpeaking }
+    private func silence() { line = []; playing = nil; paused = false; player?.delegate = nil; player?.stop(); player = nil; voice.stopSpeaking(at: .immediate) }
     private func stopAnswer() {
-        turn += 1; stream?.cancel(); stream = nil; line = []; streamDone = true
-        player?.delegate = nil; player?.stop(); player = nil; voice.stopSpeaking(at: .immediate)
+        if let ask = current { ask.dropped = true; ask.stream?.cancel() }
+        current = nil; silence()
     }
-    private func enqueue(_ text: String, _ audio: Data?) { line.append((text, audio)); if !isTalking { next() } }
+    private func enqueue(_ text: String, _ audio: Data?, _ ask: Ask? = nil) {
+        if let ask, ask.away { return ask.kept.append((text, audio)) }
+        line.append((text, audio)); if !isTalking { next() }
+    }
     private func next() {
-        guard state == .thinking || state == .speaking else { return }
+        guard state == .thinking || state == .speaking, !paused else { return }
+        playing = nil
         guard !line.isEmpty else {
             // Listen without the wake word only when Claude just asked something. Otherwise it answers talk meant for others.
-            guard streamDone else { state = .thinking; return }
-            player = nil; let last = answer
-            if last.hasSuffix("?") { beginCommand(7, replyOnly: true); answer = last } else { idle() }
+            guard current?.done ?? true else { state = .thinking; return }
+            player = nil; current = nil; let last = answer
+            if last.hasSuffix("?") { let kept = offered; asked = last; beginCommand(7, replyOnly: true); offered = kept; answer = last } else { offered = []; idle() }
             return
         }
-        let item = line.removeFirst()
+        let item = line.removeFirst(); playing = item
         state = .speaking; answer = item.text
         if let audio = item.audio, let p = try? AVAudioPlayer(data: audio) {
             player = p; p.delegate = self; p.isMeteringEnabled = true
@@ -324,6 +488,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
     private func announce(_ text: String, _ audio: Data?) {
         DispatchQueue.main.async {
+            if self.call().on { let late = Ask("Directions"); late.done = true; late.kept = [(text, audio)]; self.ready.append(late); return }
             if self.state != .thinking && self.state != .speaking { self.stopListening(); self.state = .thinking }
             self.enqueue(text, audio)
         }
