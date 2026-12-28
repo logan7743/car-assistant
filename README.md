@@ -59,6 +59,16 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
    This script is **untested as a whole**. It repeats steps that worked when run by hand, so read it first. It also turns on Dictation, because Apple only delivers the offline speech model while Dictation is on.
 7. **Pair the phone with your everyday phone** in Bluetooth settings, and keep Personal Hotspot's "Allow Others to Join" on there.
 
+### Dock mode
+
+- `openapp keep` (service `local.car.open`) brings the Car app back within a couple of seconds whenever the home screen or another app shows while charging. Maps is allowed. To use the phone normally, unplug it or create `~/dock-off` on it.
+- `tools/strip.sh` empties the home screen and stops background programs a dock doesn't need. `undo` reverses it. `tools/local.car.strip.plist` stops them again after every restart.
+- `tools/removeapps.m` uninstalls Apple's own apps. Undoing that needs the App Store.
+
+### What Claude can do on the phone
+
+It has a shell as the phone's normal user, plus web search. It is told to ask aloud before sending, buying, deleting or changing settings, but that is an instruction, not a lock: a hostile web page could try to talk it into something, and your tokens are on the same phone. To limit it to the web, shorten `TOOLS` in `brain/brain.py`.
+
 After changing the app, run `./deploy.sh`. After changing `brain/brain.py`, copy it to `~/assistant/brain/` on the phone and restart the `local.car.brain` service.
 
 ## Test it

@@ -36,6 +36,8 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - An iPhone app can't start the microphone while another app is on screen. Start it once and leave it on, swapping only the recognition request; otherwise "Hey Claude" goes deaf behind Maps.
 - Only listen without the wake word right after Claude asks something, and then accept only short replies. An open microphone after every answer makes it respond to passengers. As a second filter, let the model reply `[[ignore]]` to words that weren't meant for it.
 - Wait about 1.6 seconds of silence before sending, and longer when the sentence ends on a word like "the" or "near". At 1.1 seconds people got cut off and had to repeat themselves.
+- After a restart iOS can forget a jailbreak app exists ("FBSApplicationLibrary returned nil"), so opening it fails with nothing on screen. Run `uicache -p` on its folder and try again; `tools/openapp.m` does this.
+- Home-screen icons can be hidden by listing them under `ignored` in SpringBoard's `IconState.plist`, which is read only when the home screen starts.
 - The model must not turn an area average into one station's price. It did in testing, until told that a price counts only when a page names that station with it. Send the town and zip code too: web searches need them, not coordinates.
 - Require on-device recognition. Without it, iOS sends everything the microphone hears to Apple, and refuses to when the app is in the background.
 - On-device recognition needs Apple's offline model, which arrives only while Dictation is on. `tools/speechmodel.m` turns it on and asks for the model. Don't disable `triald`, `assistantd` or `localspeechrecognition` to save power: the model and recognition depend on them.

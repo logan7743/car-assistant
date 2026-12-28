@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>local.car.open</string>
-<key>ProgramArguments</key><array><string>/var/jb/bin/sh</string><string>/var/jb/usr/bin/caropen</string></array>
+<key>ProgramArguments</key><array><string>/var/jb/usr/bin/openapp</string><string>keep</string><string>local.car.assistant</string><string>com.apple.Maps</string></array>
 <key>UserName</key><string>mobile</string>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>

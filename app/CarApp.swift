@@ -9,7 +9,7 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             Dashboard().environmentObject(car).environmentObject(music)
-                .preferredColorScheme(.dark).persistentSystemOverlays(.hidden).statusBarHidden()
+                .preferredColorScheme(.dark).persistentSystemOverlays(.hidden).defersSystemGestures(on: .all).statusBarHidden()
                 .onAppear { UIApplication.shared.isIdleTimerDisabled = true; car.start(); music.start() }
                 #if DEVTOOLS
                 .onOpenURL { DevTools.open($0, car) }
@@ -42,8 +42,9 @@ struct Dashboard: View {
             VoiceGlow(state: welcome ? .speaking : car.state, meter: car.meter).ignoresSafeArea().allowsHitTesting(false)
 
             if welcome {
-                Text(greeting).font(.system(size: 46, weight: .medium, design: .rounded))
-                    .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, 24)   // the app opens upright for a moment, which is narrow
+                VStack(spacing: -8) { ForEach(greeting, id: \.self) { Text($0).lineLimit(1).minimumScaleFactor(0.2) } }
+                    .font(.system(size: 124, weight: .semibold, design: .rounded)).kerning(-2)
+                    .frame(maxWidth: .infinity).padding(.horizontal, 20)   // each line shrinks to fit: the app opens upright for a moment, which is narrow
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else {
                 HStack(alignment: .bottom) {
@@ -69,11 +70,11 @@ struct Dashboard: View {
         .animation(.easeInOut(duration: 0.9), value: welcome)
         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { welcome = false } }
     }
-    private var greeting: String {
+    private var greeting: [String] {
         let hour = Calendar.current.component(.hour, from: Date())
         let part = hour < 5 ? "Late one" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"
         let name = Bundle.main.infoDictionary?["DriverName"] as? String ?? ""
-        return name.isEmpty ? part : "\(part), \(name)"
+        return name.isEmpty ? [part] : [part + ",", name]
     }
 }
 
