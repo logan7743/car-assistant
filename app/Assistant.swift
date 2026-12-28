@@ -12,8 +12,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     @Published var state = CarState.starting { didSet { feed.metering = state == .listening; if state != oldValue { log.notice("state \(String(describing: self.state), privacy: .public)") } } }
     @Published var heardText = ""
     @Published var answer = ""
-    @Published var route: MKRoute?
-    @Published var destination = ""
+    let directions = Navigator()
     @Published var location: CLLocation?
     @Published var heading = 0.0
     let meter = Meter()
@@ -38,6 +37,8 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         guard !started else { return }
         started = true
         voice.delegate = self; places.delegate = self
+        directions.busy = { [weak self] in [.listening, .thinking, .speaking].contains(self?.state ?? .waiting) }
+        directions.log = { [weak self] in self?.log.notice("state nav \($0, privacy: .public)") }
         places.desiredAccuracy = kCLLocationAccuracyBestForNavigation; places.activityType = .automotiveNavigation
         places.allowsBackgroundLocationUpdates = true; places.pausesLocationUpdatesAutomatically = false; places.headingFilter = 5
         places.requestWhenInUseAuthorization(); places.startUpdatingLocation(); places.startUpdatingHeading()
@@ -64,7 +65,6 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         default: stopAnswer(); idle()
         }
     }
-    func endRoute() { route = nil; destination = "" }
 
     @objc private func audioChanged(_ note: Notification) {
         let changed = note.object as? AVAudioEngine
@@ -204,6 +204,9 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         if let c = location?.coordinate { body["location"] = String(format: "%.4f,%.4f", c.latitude, c.longitude) }
         if !area.isEmpty { body["area"] = area }
         if reply { body["reply"] = "1" }
+        if directions.route != nil {
+            body["trip"] = "to \(directions.name), \(Navigator.short(directions.left)) and \(Int(directions.secondsLeft / 60)) minutes left, next: \(directions.instruction) in \(Navigator.short(directions.toTurn)), spoken directions \(directions.muted ? "off" : "on")"
+        }
         stream = Task { @MainActor in
             do {
                 if let list = await self.nearby(text) { body["nearby"] = list }
@@ -216,6 +219,9 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     case "say": self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) })
                     case "navigate": self.navigate(event.v, sorry: event.audio.flatMap { Data(base64Encoded: $0) })
                     case "ignore": self.answer = ""; self.heardText = ""
+                    case "end": self.directions.end()
+                    case "mute": self.directions.muted = true
+                    case "unmute": self.directions.muted = false
                     case "home": Phone.open(app: "local.car.assistant")
                     case "error": throw URLError(.badServerResponse)
                     default: break
@@ -275,7 +281,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         log.notice("nearby search found \(places.count)")
         return places.isEmpty ? nil : places.map { String(format: "%@, %@ (%.1f miles)", $0.0.name ?? kind, $0.0.placemark.title ?? "", $0.1 / 1609) }.joined(separator: "\n")
     }
-    /// Shows the route here, and opens Maps on top with turn-by-turn directions.
+    /// Finds the place and starts directions on this screen.
     private func navigate(_ place: String, sorry: Data?) {
         let search = MKLocalSearch.Request(); search.naturalLanguageQuery = place
         if let here = location { search.region = MKCoordinateRegion(center: here.coordinate, latitudinalMeters: 50000, longitudinalMeters: 50000) }
@@ -284,14 +290,8 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.log.error("no place found: \(error?.localizedDescription ?? "empty", privacy: .public)")
                 return self.announce("Sorry, I couldn't find that on the map.", sorry)
             }
-            let to = item.placemark.coordinate
-            Phone.open(url: "maps://?daddr=\(to.latitude),\(to.longitude)&dirflg=d")
-            let r = MKDirections.Request(); r.source = .forCurrentLocation(); r.destination = item
-            MKDirections(request: r).calculate { reply, error in
-                DispatchQueue.main.async {
-                    guard let best = reply?.routes.first else { return self.log.error("no route: \(error?.localizedDescription ?? "empty", privacy: .public)") }
-                    self.route = best; self.destination = item.name ?? place
-                }
+            self.directions.go(to: item, name: item.name ?? place, from: self.location) { why in
+                self.log.error("no route: \(why, privacy: .public)"); self.announce("Sorry, I couldn't get directions there.", nil)
             }
         }
     }
@@ -303,6 +303,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
     func locationManager(_ m: CLLocationManager, didUpdateLocations l: [CLLocation]) {
         guard let new = l.last else { return }
+        directions.update(new)
         // Skip GPS jitter while parked: every published change redraws the screen.
         if let old = location, new.distance(from: old) < 3, abs(max(0, new.speed) - max(0, old.speed)) < 0.4 { return }
         location = new
@@ -347,6 +348,19 @@ final class Meter {
 
 /// Opens apps even when this one is in the background, which needs the jailbreak and the entitlements in car.entitlements.
 enum Phone {
+    /// iOS's own kiosk mode: no home gesture, no Control Center, no notifications. Works once tools/dockmode has allowed this app.
+    static func dock(_ on: Bool, then next: @escaping () -> Void = {}) {
+        let log = Logger(subsystem: "local.car.assistant", category: "car"), enabled = UIAccessibility.isGuidedAccessEnabled
+        log.notice("state dock wanted \(on), was \(enabled)")
+        if on && enabled { return next() }
+        var finished = false
+        let finish = { (how: String) in DispatchQueue.main.async {
+            guard !finished else { return }
+            finished = true; log.notice("state dock \(on): \(how, privacy: .public), now \(UIAccessibility.isGuidedAccessEnabled)"); next()
+        } }
+        UIAccessibility.requestGuidedAccessSession(enabled: on) { finish($0 ? "done" : "refused") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish("no reply") }   // never leave directions waiting
+    }
     private static var workspace: NSObject? {
         (NSClassFromString("LSApplicationWorkspace") as? NSObject.Type)?.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject
     }

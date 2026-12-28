@@ -14,6 +14,8 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | The assistant restarting after a crash | Works |
 | Dashboard: map, speed, clock, now playing | Built and running |
 | Finding nearby places | Works |
+| Turn-by-turn directions on the Car screen (spoken or muted) | Follows a simulated route correctly on a Mac. **Not yet confirmed on the phone or in a car** |
+| Upright and sideways layouts | Built, **not checked on the phone yet** |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
 | Opening Maps with directions | Built, not confirmed on the phone |
@@ -61,7 +63,7 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 
 ### Dock mode
 
-- `openapp keep` (service `local.car.open`) brings the Car app back within a couple of seconds whenever the home screen or another app shows while charging. Maps is allowed. To use the phone normally, unplug it or create `~/dock-off` on it.
+- `openapp keep` (service `local.car.open`) brings the Car app back within a couple of seconds whenever the home screen or another app shows while charging. Maps is allowed. iOS's own kiosk mode also works (`tools/supervise.sh on`, then `tools/dockmode`), and it blocks everything else completely, but it is hard to leave: turn both off and restart the userspace. To use the phone normally, unplug it or create `~/dock-off` on it.
 - `tools/strip.sh` empties the home screen and stops background programs a dock doesn't need. `undo` reverses it. `tools/local.car.strip.plist` stops them again after every restart.
 - `tools/removeapps.m` uninstalls Apple's own apps. Undoing that needs the App Store.
 

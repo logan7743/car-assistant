@@ -8,8 +8,11 @@ import SwiftUI
     @StateObject private var music = NowPlaying()
     var body: some Scene {
         WindowGroup {
-            Dashboard().environmentObject(car).environmentObject(music)
+            Dashboard().environmentObject(car).environmentObject(music).environmentObject(car.directions)
                 .preferredColorScheme(.dark).persistentSystemOverlays(.hidden).defersSystemGestures(on: .all).statusBarHidden()
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if UIApplication.shared.applicationState == .active { Phone.dock(true) } }
+                }
                 .onAppear { UIApplication.shared.isIdleTimerDisabled = true; car.start(); music.start() }
                 #if DEVTOOLS
                 .onOpenURL { DevTools.open($0, car) }
@@ -29,52 +32,82 @@ extension Color {
 struct Dashboard: View {
     @EnvironmentObject var car: Assistant
     @EnvironmentObject var music: NowPlaying
+    @EnvironmentObject var directions: Navigator
     @State private var welcome = true
     private var talking: Bool { [.listening, .thinking, .speaking].contains(car.state) }
 
     var body: some View {
-        ZStack {
-            CarMap(location: car.location, heading: car.heading, route: car.route).ignoresSafeArea()
-                .scaleEffect(welcome ? 1.12 : 1)
-            LinearGradient(stops: [.init(color: .night.opacity(0.92), location: 0), .init(color: .night.opacity(0), location: 0.5)],
-                           startPoint: .leading, endPoint: .trailing).ignoresSafeArea().allowsHitTesting(false)
-            Color.night.opacity(welcome ? 0.94 : talking ? 0.45 : 0).ignoresSafeArea().allowsHitTesting(false)
-            VoiceGlow(state: welcome ? .speaking : car.state, meter: car.meter).ignoresSafeArea().allowsHitTesting(false)
+        GeometryReader { g in
+            let upright = g.size.height > g.size.width
+            ZStack {
+                CarMap(location: car.location, heading: car.heading, route: directions.route, upright: upright).ignoresSafeArea()
+                    .scaleEffect(welcome ? 1.12 : 1)
+                LinearGradient(stops: [.init(color: .night.opacity(0.92), location: 0), .init(color: .night.opacity(0), location: upright ? 0.34 : 0.5)],
+                               startPoint: upright ? .top : .leading, endPoint: upright ? .bottom : .trailing).ignoresSafeArea().allowsHitTesting(false)
+                Color.night.opacity(welcome ? 0.94 : talking ? 0.45 : 0).ignoresSafeArea().allowsHitTesting(false)
+                VoiceGlow(state: car.state, meter: car.meter).ignoresSafeArea().allowsHitTesting(false)
 
-            if welcome {
-                VStack(spacing: -8) { ForEach(greeting, id: \.self) { Text($0).lineLimit(1).minimumScaleFactor(0.2) } }
-                    .font(.system(size: 124, weight: .semibold, design: .rounded)).kerning(-2)
-                    .frame(maxWidth: .infinity).padding(.horizontal, 20)   // each line shrinks to fit: the app opens upright for a moment, which is narrow
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            } else {
-                HStack(alignment: .bottom) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Clock(); Spacer(minLength: 0)
-                        if !talking {
-                            if let route = car.route { TripCard(route: route, name: car.destination, end: car.endRoute) }
-                            if !music.title.isEmpty { MusicCard() }
-                        }
+                if welcome {
+                    Welcome(name: Bundle.main.infoDictionary?["DriverName"] as? String ?? "").transition(.opacity.combined(with: .scale(scale: 1.06)))
+                } else {
+                    if upright { tall } else { wide }
+                    if talking || car.state == .blocked {
+                        Conversation().padding(.horizontal, 24).padding(.bottom, upright ? 60 : 0).transition(.opacity.combined(with: .offset(y: 14)))
                     }
-                    .frame(width: 290, alignment: .leading)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
-                    Spacer()
-                    VStack(alignment: .trailing) { Speed(location: car.location); Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
                 }
-                .padding(.vertical, 18).padding(.horizontal, 10)
-                if talking || car.state == .blocked { Conversation().transition(.opacity.combined(with: .offset(y: 14))) }
             }
+            .frame(width: g.size.width, height: g.size.height)
         }
         .foregroundColor(.white)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: talking)
-        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: car.route)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: directions.route)
         .animation(.easeInOut(duration: 0.9), value: welcome)
-        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { welcome = false } }
+        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
     }
-    private var greeting: [String] {
-        let hour = Calendar.current.component(.hour, from: Date())
-        let part = hour < 5 ? "Late one" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening"
-        let name = Bundle.main.infoDictionary?["DriverName"] as? String ?? ""
-        return name.isEmpty ? [part] : [part + ",", name]
+    /// Phone on its side: everything down the left, map on the right.
+    private var wide: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                if directions.route != nil && !talking { TurnCard(); Spacer(minLength: 0); TripCard() } else { Clock(); Spacer(minLength: 0) }
+                if !talking && !music.title.isEmpty { MusicCard() }
+            }
+            .frame(width: 300, alignment: .leading).transition(.move(edge: .leading).combined(with: .opacity))
+            Spacer()
+            VStack(alignment: .trailing) { Speed(location: car.location); Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
+        }
+        .padding(.vertical, 18).padding(.horizontal, 10)
+    }
+    /// Phone upright: turn or clock on top, map in the middle, cards at the bottom.
+    private var tall: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                if directions.route != nil && !talking { TurnCard() } else { Clock(); Spacer() }
+                if directions.route == nil { Speed(location: car.location) }
+            }
+            Spacer()
+            HStack(alignment: .bottom) { if directions.route != nil { Speed(location: car.location) }; Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
+            if !talking {
+                if directions.route != nil { TripCard() }
+                if !music.title.isEmpty { MusicCard() }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+}
+
+/// The next turn, big enough to read at a glance.
+struct TurnCard: View {
+    @EnvironmentObject var directions: Navigator
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: Navigator.symbol(directions.instruction)).font(.system(size: 44, weight: .bold)).frame(width: 60)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(Navigator.short(directions.toTurn)).font(.system(size: 36, weight: .bold, design: .rounded)).monospacedDigit()
+                Text(directions.instruction).font(.system(size: 18, weight: .semibold, design: .rounded)).lineLimit(2).minimumScaleFactor(0.75)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14).background(LinearGradient(colors: [.ember, .rose], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 }
 
@@ -145,20 +178,24 @@ struct Conversation: View {
 }
 
 struct TripCard: View {
-    let route: MKRoute, name: String, end: () -> Void
+    @EnvironmentObject var directions: Navigator
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(.system(size: 17, weight: .semibold, design: .rounded)).lineLimit(1)
-                Text("Arrive \(Date().addingTimeInterval(route.expectedTravelTime).formatted(date: .omitted, time: .shortened))")
-                    .font(.system(size: 22, weight: .semibold, design: .rounded)).foregroundColor(.ember)
-                Text("\(max(1, Int(route.expectedTravelTime / 60))) min, \(Measurement(value: route.distance, unit: UnitLength.meters).formatted(.measurement(width: .abbreviated, usage: .road)))")
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(directions.name).font(.system(size: 15, weight: .medium, design: .rounded)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+                Text(Date().addingTimeInterval(directions.secondsLeft).formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 24, weight: .semibold, design: .rounded)).foregroundColor(.ember)
+                Text("\(max(1, Int(directions.secondsLeft / 60))) min, \(Navigator.short(directions.left))")
                     .font(.system(size: 15, weight: .medium, design: .rounded)).foregroundColor(.white.opacity(0.7))
             }
-            Spacer()
-            Button(action: end) { Image(systemName: "xmark").font(.system(size: 17, weight: .bold)).frame(width: 48, height: 48).background(.white.opacity(0.12), in: Circle()) }
-                .buttonStyle(Press()).accessibilityLabel("End route")
+            Spacer(minLength: 0)
+            button(directions.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", directions.muted ? "Turn spoken directions on" : "Turn spoken directions off") { directions.muted.toggle() }
+            button("xmark", "End route", action: directions.end)
         }.card()
+    }
+    private func button(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.system(size: 17, weight: .bold)).frame(width: 48, height: 48).background(.white.opacity(0.12), in: Circle()) }
+            .buttonStyle(Press()).accessibilityLabel(label)
     }
 }
 
@@ -250,7 +287,7 @@ struct VoiceGlow: UIViewRepresentable {
 }
 
 struct CarMap: UIViewRepresentable {
-    let location: CLLocation?, heading: Double, route: MKRoute?
+    let location: CLLocation?, heading: Double, route: MKRoute?, upright: Bool
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView(); map.delegate = context.coordinator
@@ -258,7 +295,6 @@ struct CarMap: UIViewRepresentable {
         look.showsTraffic = true; look.pointOfInterestFilter = MKPointOfInterestFilter(including: [.gasStation, .evCharger, .parking])
         map.preferredConfiguration = look
         map.showsUserLocation = true; map.showsCompass = false; map.tintColor = UIColor(.ember)
-        map.layoutMargins = UIEdgeInsets(top: 0, left: 300, bottom: 0, right: 0)
         for g in [UIPanGestureRecognizer(), UIPinchGestureRecognizer()] {
             g.addTarget(context.coordinator, action: #selector(Coordinator.touched)); g.delegate = context.coordinator; map.addGestureRecognizer(g)
         }
@@ -266,6 +302,7 @@ struct CarMap: UIViewRepresentable {
     }
     func updateUIView(_ map: MKMapView, context: Context) {
         let c = context.coordinator
+        map.layoutMargins = upright ? UIEdgeInsets(top: 160, left: 0, bottom: 200, right: 0) : UIEdgeInsets(top: 0, left: 310, bottom: 0, right: 0)
         if route !== c.shown {
             c.shown = route; map.removeOverlays(map.overlays)
             if let route { map.addOverlay(route.polyline, level: .aboveRoads) }
@@ -315,6 +352,9 @@ enum DevTools {
             unsafeBitCast(f, to: Render.self)(0, "LCD" as CFString, surface, 0, 0)
             let raw = CIImage(ioSurface: surface)
             if let cg = CIContext().createCGImage(raw, from: raw.extent) { drawn = UIImage(cgImage: cg); how = "display" }
+        }
+        if drawn == nil, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first {
+            drawn = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }; how = "window"
         }
         try? drawn?.pngData()?.write(to: URL(fileURLWithPath: dir + "car-shot.png"))
         try? "state \(UIApplication.shared.applicationState.rawValue) capture \(how)"

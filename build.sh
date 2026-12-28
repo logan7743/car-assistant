@@ -13,7 +13,7 @@ plistlib.dump({
     "CFBundleExecutable": "Car", "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
     "CFBundleShortVersionString": "0.1", "MinimumOSVersion": "16.0", "LSRequiresIPhoneOS": True,
     "CFBundleSupportedPlatforms": ["iPhoneOS"], "UIDeviceFamily": [1], "UILaunchScreen": {},
-    "UISupportedInterfaceOrientations": ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
+    "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
     "UIStatusBarHidden": True, "UIRequiresFullScreen": True, "UIBackgroundModes": ["audio", "location"],
     "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True, "NSAllowsArbitraryLoads": True},
     "NSMicrophoneUsageDescription": "Listens for Hey Claude.",

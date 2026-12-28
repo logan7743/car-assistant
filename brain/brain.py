@@ -2,7 +2,7 @@
 """Voice brain. Keeps one Claude Code process warm, streams its answer sentence by sentence with speech.
 
 POST /ask {"text", "location", "area", "nearby", "reply"} -> one JSON object per line:
-  {"t":"status"|"say"|"navigate"|"home"|"ignore"|"error"|"done", "v":..., "audio": base64 mp3 or null}
+  {"t":"status"|"say"|"navigate"|"home"|"end"|"mute"|"unmute"|"ignore"|"error"|"done", "v":..., "audio": base64 mp3 or null}
 """
 import base64
 import hmac
@@ -55,10 +55,10 @@ Gas: if live pump prices are given, answer from them at once: name the cheapest,
 one if it costs only a few cents more. Without them, research it. If you find nothing recent, say so in a few words and offer the closest station.
 For other places, if a nearby list is given, pick from it without searching.
 The microphone sometimes picks up passengers, phone calls or the radio. If the words clearly weren't meant for you, reply with only [[ignore]].
-When you name a place they may want to go to, say its name and street, then end with: "Want me to pull up the map?"
-Once they say yes, or if they directly ask for directions, start the reply with [[navigate: full place name and address]] and
-then say only something short like "Pulling it up." That opens Maps with directions. Never say the map is open without it.
-If they want to leave Maps and return to the car screen, start the reply with [[home]].
+When you name a place they may want to go to, say its name and street, then end with: "Want directions?"
+Once they say yes, or whenever they ask for directions, even to somewhere very close, start the reply with [[navigate: place name and address]], using only the address parts you were given and never adding a city yourself, and
+then say only something short like "Starting directions." That shows turn-by-turn directions on this screen. Never say they started without it.
+To stop directions start the reply with [[end]], to silence the spoken turns [[mute]], to bring them back [[unmute]].
 {ABILITIES}You cannot play audio, make calls or send messages yet. Never offer to, and say so if asked."""
 # The version that runs on the iPhone is older and has no --restricted.
 RUN = ([f"{PHONE_CLAUDE}/node", "-r", f"{PHONE_CLAUDE}/compat.cjs", f"{PHONE_CLAUDE}/cli.js"] if PHONE_CLAUDE
@@ -151,7 +151,7 @@ def spoken(text):
     return {"t": "say", "v": text, "audio": audio}
 
 
-ACTION = re.compile(r"\[\[\s*(navigate|home|ignore)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
+ACTION = re.compile(r"\[\[\s*(navigate|home|end|mute|unmute|ignore)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
 WAITING = ("Still working on it.", "This one is taking a little longer.")
 LOST = "Sorry, I couldn't find that on the map."
 SENTENCE = re.compile(r"(.{24,}?[.!?][\"')]*)\s+", re.S)
@@ -230,13 +230,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(401)
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if self.path != "/ask" or not 0 < size < 20000:
+            if self.path not in ("/ask", "/speak") or not 0 < size < 20000:
                 return self.send_error(400)
             body = json.loads(self.rfile.read(size))
+            if self.path == "/speak":   # a spoken turn: just the voice, no Claude
+                try:
+                    audio = speech(str(body["text"])[:300])
+                except OSError:
+                    return self.send_error(502)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(audio)))
+                self.end_headers()
+                self.wfile.write(audio)
+                return
             prompt = str(body["text"])[:1000]
             prompt = f"(Now: {time.strftime('%A %B %d %Y, %I:%M %p')})\n{prompt}"
             if body.get("reply"):
                 prompt = f"(Heard right after your question, without the wake word)\n{prompt}"
+            if body.get("trip"):
+                prompt = f"(Driving now: {str(body['trip'])[:300]})\n{prompt}"
             if body.get("location"):
                 prompt = f"(Car location lat,lon: {str(body['location'])[:60]}; area: {str(body.get('area') or 'unknown')[:80]})\n{prompt}"
             pumps = pump_prices(str(body["text"]), body.get("location"))
