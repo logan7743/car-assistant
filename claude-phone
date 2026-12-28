@@ -1,0 +1,8 @@
+#!/bin/bash
+# Open Claude Code with control of the jailbroken phone. Needs `iproxy 2222:22` running and the phone on USB.
+cd "$(dirname "$0")" && ./phone.sh true || { echo "Can't reach the phone. Is it plugged in, with iproxy 2222:22 running?"; exit 1; }
+exec claude --append-system-prompt "You are operating the user's own jailbroken iPhone X (iOS 16.7.16, palera1n rootless, files under /var/jb).
+Run commands on it with: ./phone.sh 'command'   or as root: ./phone.sh --root 'command'.
+Useful: uiopen --bundleid ID opens an app, apt manages packages, launchctl manages services.
+Never read or print .env or the phone password. Never set a passcode, update iOS, or do a full reboot: each can break the jailbreak.
+Ask before deleting data, removing packages, or changing anything outside /var/jb and /var/mobile." "$@"

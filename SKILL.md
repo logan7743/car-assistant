@@ -1,0 +1,59 @@
+---
+name: car-assistant
+description: Turn a spare jailbroken iPhone into a dedicated car computer, or any always-on Claude device - run Claude Code on the phone itself with the owner's subscription, keep Bluetooth internet connected, listen and speak, and build and install unsigned Swift apps over USB. Use when the user wants Claude on an old iPhone, a CarPlay-style assistant, "Hey Claude" by voice, palera1n phone scripting, automatic Bluetooth tethering, or when working on this repo's app, brain or phone services.
+---
+
+# Car assistant on an old iPhone
+
+The goal is a phone that lives in the car and needs nothing from the driver: it has power when the car does, finds its own internet, and answers by voice. `README.md` has the setup steps and an honest list of what is untested. This file explains the approach and why it ended up this way.
+
+## Before changing anything
+1. Read the state table in `README.md`. Don't tell the owner something works if it's listed as unconfirmed.
+2. Check the phone answers: `iproxy 2222:22` running, then `./phone.sh true`.
+3. Never set a passcode, update iOS, or fully restart the phone without the owner's OK. See `reference/jailbreak.md`.
+4. Never print `.env`. Check values by counting lines or characters.
+5. Ask before taking over the phone's screen. Opening apps for a test interrupts whatever the owner is doing on it.
+
+## The design, and the reasons
+
+**Claude runs on the phone.** The first version ran on a computer at home, reached over a tunnel. That fails when the computer sleeps, and adds delay. A Raspberry Pi in the car adds a second thing to power and maintain. The jailbroken phone can do the job alone.
+
+**Use Claude Code, not the API.** The owner has a subscription, not an API key. `claude setup-token` gives a long-lived token for that subscription, and it is meant for Claude Code only. So the brain starts Claude Code as a program and talks to it over its JSON stream. Don't use that token to call the API directly. How Claude Code runs on iOS at all is in `reference/claude-on-ios.md`.
+
+**A small server sits between the app and Claude.** `brain/brain.py` keeps one Claude process open, because starting it takes seconds. It turns Claude's streaming text into sentences and makes speech for each one while the next is still being written, so the first words come early. Thinking is off and effort is low for the same reason. Only web search is allowed: a voice in a car should not be able to run commands.
+
+**Claude acts through short markers.** It writes `[[navigate: place]]` or `[[home]]` and the brain turns that into an event for the app. This needs no extra round trip, unlike a tool call. The prompt makes it offer first ("Want me to pull up the map?") and act only on a yes.
+
+**The phone supplies local facts.** A search on the phone's own map finds nearby places in moments, and the list goes along with the question. Web search is slower and doesn't know where the car is. The list has no fuel prices, so the prompt tells Claude to say that instead of guessing.
+
+**The everyday phone keeps the music.** It already plays to the car over Bluetooth. The dashboard phone doesn't need its own music app or an Apple Account.
+
+**Internet comes over Bluetooth.** iPhones stop broadcasting their Wi-Fi hotspot when nobody is using it, so a phone that wakes up in the car often can't find it. Bluetooth has no such problem, but iOS doesn't restart the shared connection by itself. `tools/btnet.m` checks every few seconds and reconnects when the phone is charging and has no Wi-Fi. Measured speeds were 0.15–0.75 Mbps: fine for text, usable for speech, slow for map images.
+
+## Lessons
+
+**Listening**
+- An iPhone app can't start the microphone while another app is on screen. Start it once and leave it on, swapping only the recognition request; otherwise "Hey Claude" goes deaf behind Maps.
+- Require on-device recognition. Without it, iOS sends everything the microphone hears to Apple, and refuses to when the app is in the background.
+- On-device recognition needs Apple's offline model, which arrives only while Dictation is on. `tools/speechmodel.m` turns it on and asks for the model. Don't disable `triald`, `assistantd` or `localspeechrecognition` to save power: the model and recognition depend on them.
+- Recognition running all the time used about 60% of one CPU core on an iPhone X. That's still unsolved. One idea is to feed it sound only when something is louder than the background.
+
+**Speed**
+- Measure first. iOS's `ps` can't see other processes, so use `tools/usage.c`. The dashboard went from 56% of a core to about 6% by moving its animated glow from drawn frames to Core Animation layers, dropping blur over the live map, and ignoring GPS jitter while parked. Rewriting it in another language would not have helped: the cost was in drawing.
+- Test over the connection the car will really have, not home Wi-Fi.
+
+**Working on the phone**
+- Launch services in `/var/jb/Library/LaunchDaemons` load with the jailbreak. Run them as `mobile`, not root, with `KeepAlive` so they return after a crash. Then prove it by killing them.
+- The phone may lack `gzip`, `awk`, `top` and signing tools. Send plain tar files, with `COPYFILE_DISABLE=1` so macOS doesn't add `._` files. Build and sign on the Mac; ad-hoc signing is enough.
+- An app signed with the entitlements in `car.entitlements` can open other apps from the background, which is how the assistant opens Maps.
+- To test the whole path without speaking, use the `DEV=1` build and its `car://ask` link, and watch `~/brain.log`. Go back to a normal build afterwards.
+- "Couldn't do it before" may be out of date. Running Claude Code on iOS looked impossible until someone checked the older versions.
+
+## Safety
+- **The token is on a phone with no passcode.** Keep it in a file only the phone's user can read, send the phone only the settings it needs (not the SSH password), and make sure the owner knows to revoke the token in their Claude account settings if the phone is lost.
+- On the phone, the brain listens on `127.0.0.1` only. On a computer it listens on the whole network and relies on `BRAIN_TOKEN`.
+- Never commit Claude Code or NodeMobile. `phone-claude/build.sh` downloads them.
+- Someone is driving. Keep answers to one or two sentences, never require reading, and never claim an action happened unless it did.
+
+## When you finish a session
+Update the state table in `README.md` with what was really tested, and add new lessons here. Leave out names, addresses, device identifiers, network details and anything from `.env`.

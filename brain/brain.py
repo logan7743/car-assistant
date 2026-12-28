@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Voice brain. Keeps one Claude Code process warm, streams its answer sentence by sentence with speech.
+
+POST /ask {"text", "location", "nearby"} -> one JSON object per line:
+  {"t":"status"|"say"|"navigate"|"home"|"error"|"done", "v":..., "audio": base64 mp3 or null}
+"""
+import base64
+import hmac
+import json
+import os
+import queue
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
+
+env_file = Path(__file__).resolve().parent.parent / ".env"
+CONF = dict(l.split("=", 1) for l in env_file.read_text().splitlines() if "=" in l and not l.startswith("#"))
+TOKEN = CONF["BRAIN_TOKEN"].strip()
+if len(TOKEN) < 24:
+    raise SystemExit("Set BRAIN_TOKEN in .env to a long random string")
+MODEL = os.environ.get("BRAIN_MODEL") or CONF.get("BRAIN_MODEL", "").strip() or "haiku"
+HOST = CONF.get("BRAIN_HOST", "").strip() or "0.0.0.0"
+PORT = int(os.environ.get("BRAIN_PORT", 8791))
+PHONE_CLAUDE = CONF.get("PHONE_CLAUDE", "").strip()   # folder with node, compat.cjs and cli.js when this runs on the iPhone
+IDLE_RESET = 1800   # a new drive starts a new conversation
+
+SYSTEM = """You are a voice assistant in a car. Everything you write is read aloud to someone driving.
+Reply in one or two short spoken sentences. No markdown, lists, links or emoji. Give the answer first.
+Use web search only for things that change, such as news, prices or opening hours.
+Never invent prices, places or hours: if you can't confirm something say so, and say how old a price is.
+If a nearby list is given, pick from it without searching. It has no prices: if they want the cheapest, say in a few words
+that you don't have live prices, and offer the closest.
+When you name a place they may want to go to, say its name and street, then end with: "Want me to pull up the map?"
+Once they say yes, or if they directly ask for directions, start the reply with [[navigate: full place name and address]] and
+then say only something short like "Pulling it up." That opens Maps with directions. Never say the map is open without it.
+If they want to leave Maps and return to the car screen, start the reply with [[home]].
+You cannot play audio, make calls, send messages or open other apps yet. Never offer to, and say so if asked."""
+# The version that runs on the iPhone is older and has no --restricted.
+RUN = ([f"{PHONE_CLAUDE}/node", "-r", f"{PHONE_CLAUDE}/compat.cjs", f"{PHONE_CLAUDE}/cli.js"] if PHONE_CLAUDE
+       else ["claude", "--restricted"])
+CMD = [*RUN, "-p", "--model", MODEL, "--effort", "low", "--strict-mcp-config",
+       "--tools", "WebSearch", "--allowedTools", "WebSearch", "--disable-slash-commands",
+       "--no-session-persistence", "--system-prompt", SYSTEM, "--input-format", "stream-json",
+       "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
+ENV = {**os.environ, "MAX_THINKING_TOKENS": "0"}   # thinking adds seconds of silence before the first word
+if PHONE_CLAUDE:
+    zone = os.path.realpath("/var/db/timezone/localtime")   # follow the phone's time zone on trips
+    if "zoneinfo/" in zone:
+        ENV["TZ"] = zone.split("zoneinfo/")[1]
+    ENV.update(HOME=PHONE_CLAUDE, DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+               CLAUDE_CODE_OAUTH_TOKEN=CONF["CLAUDE_CODE_OAUTH_TOKEN"].strip())
+
+
+class Claude:
+    def __init__(self):
+        self.lock, self.proc, self.used = threading.Lock(), None, 0.0
+        self.workdir = tempfile.mkdtemp(prefix="car-brain-")
+
+    def warm(self):
+        if self.proc and (self.proc.poll() is not None or time.time() - self.used > IDLE_RESET):
+            self.stop()
+        if not self.proc:
+            self.proc = subprocess.Popen(CMD, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True, cwd=self.workdir, env=ENV)
+            self.used = time.time()
+
+    def stop(self):
+        proc, self.proc = self.proc, None
+        if proc:
+            proc.kill()
+            proc.wait()
+
+    def ask(self, prompt):
+        """Yield ("text", chunk) and ("search", "") events for one question."""
+        self.warm()
+        proc, finished = self.proc, False
+        watchdog = threading.Timer(45, proc.kill)
+        watchdog.start()
+        try:
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                event = json.loads(line)
+                if event["type"] == "stream_event":
+                    inner = event["event"]
+                    if inner.get("delta", {}).get("type") == "text_delta":
+                        yield "text", inner["delta"]["text"]
+                    elif inner.get("content_block", {}).get("type") == "tool_use":
+                        yield "search", ""
+                elif event["type"] == "result":
+                    if event.get("is_error"):
+                        raise RuntimeError(str(event.get("result"))[:200])
+                    finished, self.used = True, time.time()
+                    return
+            raise RuntimeError("Claude stopped early")
+        finally:
+            watchdog.cancel()
+            if not finished and self.proc is proc:
+                self.stop()
+
+
+@lru_cache(maxsize=64)
+def speech(text):
+    """Azure neural speech as MP3 bytes."""
+    voice = CONF.get("AZURE_SPEECH_VOICE", "").strip() or "en-US-AvaMultilingualNeural"
+    ssml = (f'<speak version="1.0" xml:lang="en-US"><voice name={quoteattr(voice)}>'
+            f'<prosody rate="+6%">{escape(text[:1000])}</prosody></voice></speak>')
+    request = urllib.request.Request(
+        f"https://{CONF['AZURE_SPEECH_REGION'].strip()}.tts.speech.microsoft.com/cognitiveservices/v1",
+        data=ssml.encode(), headers={
+            "Ocp-Apim-Subscription-Key": CONF["AZURE_SPEECH_KEY"].strip(), "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "car-assistant"})
+    with urllib.request.urlopen(request, timeout=8) as answer:
+        return answer.read()
+
+
+def spoken(text):
+    """A say event. The phone falls back to its own voice when audio is null."""
+    try:
+        audio = base64.b64encode(speech(text)).decode() if CONF.get("AZURE_SPEECH_KEY", "").strip() else None
+    except (OSError, KeyError) as error:
+        print("voice error:", type(error).__name__, getattr(error, "code", ""), flush=True)
+        audio = None
+    return {"t": "say", "v": text, "audio": audio}
+
+
+ACTION = re.compile(r"\[\[\s*(navigate|home)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
+LOST = "Sorry, I couldn't find that on the map."
+SENTENCE = re.compile(r"(.{24,}?[.!?][\"')]*)\s+", re.S)
+
+
+def events(prompt):
+    """Turn Claude's text stream into ordered events. Values may be futures so speech is made ahead of time."""
+    buffer, searched, said = "", False, False
+    for kind, chunk in claude.ask(prompt):
+        if kind == "search":
+            if not searched and not said:
+                yield {"t": "status", "v": "searching"}
+                yield pool.submit(spoken, "Let me check.")
+            searched = True
+            continue
+        buffer += chunk
+        while (hit := ACTION.search(buffer)):
+            # A failed search is reported on the phone, so send the apology in the same voice.
+            sorry = pool.submit(spoken, LOST).result()["audio"] if hit.group(1).lower() == "navigate" else None
+            yield {"t": hit.group(1).lower(), "v": hit.group(2), "audio": sorry}
+            buffer = buffer[:hit.start()] + buffer[hit.end():]
+        if "[[" in buffer or buffer.endswith("["):
+            continue
+        while (hit := SENTENCE.match(buffer)):
+            said = True
+            yield pool.submit(spoken, hit.group(1).strip())
+            buffer = buffer[hit.end():]
+    if buffer.strip():
+        yield pool.submit(spoken, buffer.strip())
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        sent = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(sent.encode(), f"Bearer {TOKEN}".encode()):
+            return self.send_error(401)
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if self.path != "/ask" or not 0 < size < 20000:
+                return self.send_error(400)
+            body = json.loads(self.rfile.read(size))
+            prompt = str(body["text"])[:1000]
+            if body.get("location"):
+                prompt = f"(Car location lat,lon: {str(body['location'])[:60]})\n{prompt}"
+            if body.get("nearby"):
+                prompt = f"(Nearby now, from the phone's map, straight-line distance:\n{str(body['nearby'])[:1500]})\n{prompt}"
+        except (ValueError, KeyError, TypeError):
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if not claude.lock.acquire(timeout=0.05):   # a newer question replaces an older one
+            claude.stop()
+            claude.lock.acquire()
+        out, began, first = queue.Queue(), time.time(), 0.0
+
+        def produce():
+            try:
+                for event in events(prompt):
+                    out.put(event)
+                out.put({"t": "done", "v": ""})
+            except (RuntimeError, OSError, ValueError) as error:
+                print("brain error:", type(error).__name__, str(error)[:200], flush=True)
+                out.put({"t": "error", "v": "Claude did not answer"})
+            finally:
+                claude.lock.release()
+
+        threading.Thread(target=produce, daemon=True).start()
+        try:
+            while True:
+                event = out.get()
+                event = event if isinstance(event, dict) else event.result()
+                self.wfile.write(json.dumps(event).encode() + b"\n")
+                self.wfile.flush()
+                if event["t"] == "say" and not first:
+                    first = time.time() - began
+                if event["t"] in ("done", "error"):
+                    print(f"{self.client_address[0]} {event['t']}: first words {first:.1f}s, finished {time.time() - began:.1f}s", flush=True)
+                    return
+        except OSError:
+            pass   # the driver pressed stop
+
+    def log_message(self, *args):
+        pass
+
+
+if __name__ == "__main__":
+    claude, pool = Claude(), ThreadPoolExecutor(4)
+    claude.warm()
+    pool.submit(spoken, "Let me check.")
+    pool.submit(spoken, LOST)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
