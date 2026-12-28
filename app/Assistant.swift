@@ -48,7 +48,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private lazy var builtIn: AVSpeechSynthesisVoice? = AVSpeechSynthesisVoice.speechVoices()
         .filter { $0.language == "en-US" }.max { $0.quality.rawValue < $1.quality.rawValue }
     private let wake = try! NSRegularExpression(
-        pattern: "\\b(?:(?:hey|hay|hi)[ ,]+(?:claude|claud|clod|cloud|clouds|clyde|clawed|claw|klaus|quad)|(?:okay|ok)[ ,]+claude)\\b[ ,.?!]*", options: .caseInsensitive)
+        pattern: "(?:\\b(?:hey|hay|hi|ok|okay)[ ,.]+(?:claude|cl(?!yde)[aou]\\w*|quad|cod|lord)|^\\W*(?:pay|bay|a|they)[ ,.]+(?:claude?|clawd|clod|cloud))\\b[ ,.?!:]*", options: .caseInsensitive)
     private let almost = try! NSRegularExpression(pattern: "\\b(?:hey|hay)[ ,]+(\\w+)", options: .caseInsensitive)
 
     func start() {
@@ -69,6 +69,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             guard let self, self.state == .speaking, let p = self.player, p.isPlaying else { return nil }
             p.updateMeters(); return CGFloat(pow(10, p.averagePower(forChannel: 0) / 28))
         }
+        loadEars()
         SFSpeechRecognizer.requestAuthorization { speech in
             AVAudioSession.sharedInstance().requestRecordPermission { mic in
                 DispatchQueue.main.async {
@@ -156,7 +157,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
     private func stopListening() {
         session += 1; pause?.invalidate(); refresh?.invalidate()
-        feed.request = nil; request?.endAudio(); task?.cancel(); request = nil; task = nil
+        feed.ears = nil; ears?.stop(); feed.request = nil; request?.endAudio(); task?.cancel(); request = nil; task = nil
     }
     private func stopMicrophone() {
         if let old = engine { old.inputNode.removeTap(onBus: 0); old.stop() }
@@ -174,16 +175,42 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         // A new engine after the session is active always matches the current microphone format.
         let fresh = AVAudioEngine(), input = fresh.inputNode, feed = self.feed, meter = self.meter
         guard audio.isInputAvailable, input.inputFormat(forBus: 0).sampleRate > 0 else { throw URLError(.unknown) }
-        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
-            guard let request = feed.request else { return }
-            request.append(buffer)
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { live, _ in
+            #if DEVTOOLS
+            let buffer = DevTools.sound.next(for: live)
+            #else
+            let buffer = live
+            #endif
+            if let ears = feed.ears { ears.accept(buffer) } else if let request = feed.request { request.append(buffer) } else { return }
             if feed.metering { let level = buffer.loudness; DispatchQueue.main.async { meter.target = level } }
         }
         fresh.prepare(); try fresh.start(); engine = fresh
     }
+    private var ears: Ears?
+    /// The speech model loads in the background; until then, or without it, Apple's recogniser listens.
+    private func loadEars() {
+        guard let folder = Bundle.main.infoDictionary?["EarsFolder"] as? String, !folder.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let new = Ears(folder: folder)
+            DispatchQueue.main.async { self.ears = new; self.log.notice("state own speech model \(new != nil ? "ready" : "missing", privacy: .public)"); if new != nil, self.state == .waiting || self.state == .blocked { self.idle() } }
+        }
+    }
     private func listen() {
         stopListening()
         guard !parked else { return }
+        if let ears {
+            do { try startMicrophone() } catch { log.error("microphone: \(error.localizedDescription, privacy: .public)"); return retry() }
+            let mine = session
+            ears.begin(armed: armed) { text, paused in
+                guard mine == self.session else { return }
+                self.heard(text)
+                // The model has the whole sentence once the speaker pauses, so there is less to wait for.
+                if mine == self.session, paused, self.state == .listening {
+                    if self.command.isEmpty { self.ears?.forget() } else { self.waitForSilence(self.unfinished ? 2 : 0.8) }
+                }
+            }
+            feed.ears = ears; return
+        }
         // Only ever recognise speech on the phone. Otherwise iOS streams everything the microphone hears to Apple,
         // and refuses to while another app is on screen.
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
@@ -239,21 +266,28 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 }
                 return
             }
-            armed = true; heardText = ""; answer = ""; state = .listening; waitForSilence(6)
+            armed = true; ears?.arm(); heardText = ""; answer = ""; state = .listening; waitForSilence(6)
             AudioServicesPlaySystemSound(1113)   // a chime, since Maps may be covering this app
         }
         guard state == .listening else { return }
         var spoken = text
         if let hit = wake.matches(in: text, range: all).last, let range = Range(hit.range, in: text) {
             spoken = String(text[range.upperBound...]); replyOnly = false
+        } else if let first = command.split(separator: " ").first {
+            // The whole sentence is heard again each time, and now and then "Hey Claude" comes out as other words. Go by where the request began.
+            let w = text.split(separator: " ")
+            if let i = w.prefix(5).firstIndex(where: { $0.caseInsensitiveCompare(first) == .orderedSame }) { spoken = String(text[w[i].startIndex...]) }
         }
         guard !spoken.isEmpty, spoken != command else { return }
         if isEcho(spoken) { log.notice("state ignored its own voice"); return }
         command = spoken; heardText = spoken
         // Wait longer when the sentence clearly isn't finished, so a pause for thought doesn't cut the question off.
-        let last = spoken.lowercased().split(separator: " ").last.map(String.init) ?? ""
+        waitForSilence(unfinished ? 2.8 : 1.6)
+    }
+    private var unfinished: Bool {
+        let last = command.lowercased().trimmingCharacters(in: .punctuationCharacters).split(separator: " ").last.map(String.init) ?? ""
         let open: Set = ["the", "a", "an", "to", "for", "and", "or", "in", "on", "at", "of", "with", "me", "my", "is", "are", "find", "near", "um", "uh", "like", "so", "can", "you"]
-        waitForSilence(open.contains(last) ? 2.8 : 1.6)
+        return open.contains(last)
     }
     private func waitForSilence(_ seconds: Double) {
         pause?.invalidate()
@@ -297,7 +331,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     /// Puts the current question in the background without cancelling it.
     private func stepAside() {
-        if let ask = current {
+        if let ask = current, !ask.dropped {
             ask.away = true; ask.kept = (playing.map { [$0] } ?? []) + line   // the sentence that was cut off is said again
             if ask.done { if !ask.kept.isEmpty { ready.append(ask) } } else { working = ask }
         }
@@ -397,7 +431,11 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                     switch event.t {
                     case "say": self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) }, ask)
                     case "wait": if !ask.away { self.enqueue(event.v, event.audio.flatMap { Data(base64Encoded: $0) }, ask) }   // "still working on it" is only for someone waiting
+                    case "status": if self.current === ask, self.state == .thinking { self.answer = event.v }
                     case "replaced": ask.dropped = true; ask.kept = []
+                    case "calling":   // the call is the answer: nothing about it is worth saying later
+                        ask.dropped = true; ask.kept = []
+                        if self.current === ask, self.state != .speaking { self.current = nil; self.idle() }
                     case "navigate": self.navigate(event.v, sorry: event.audio.flatMap { Data(base64Encoded: $0) })
                     case "ignore": if !ask.away { self.answer = ""; self.heardText = "" }
                     case "end": self.directions.end()
@@ -525,6 +563,11 @@ private final class Feed {
     var request: SFSpeechAudioBufferRecognitionRequest? {
         get { lock.lock(); defer { lock.unlock() }; return current }
         set { lock.lock(); current = newValue; lock.unlock() }
+    }
+    private var own: Ears?
+    var ears: Ears? {
+        get { lock.lock(); defer { lock.unlock() }; return own }
+        set { lock.lock(); own = newValue; lock.unlock() }
     }
     var metering: Bool {
         get { lock.lock(); defer { lock.unlock() }; return meters }

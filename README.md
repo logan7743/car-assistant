@@ -22,6 +22,8 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Texts through the main phone, over Bluetooth | Listing, reading and sending work, once "Show Message Notifications" is on for this phone. A new text shows a banner within about 15 seconds and Claude offers to read it. Contacts are refused, so names are learned |
 | WeChat messages | A new message shows as an alert. Writing or calling through Siri is built, always asks first, and is **untested** |
 | Several things at once (call, message, turn, Claude's answer, music) | Checked on the phone with faked calls and messages: the call wins, and answers and messages wait and come back. **Not tested with real simultaneous calls** |
+| Idle characters | Four little animated friends take turns when nothing else needs the screen: big when stopped, small and calm when moving. Checked on the phone; drawing them costs iOS up to about a sixth of one core, with the toy window the dearest |
+| Own speech recognition | "Hey Claude" and requests are understood on the phone by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with a 110-million-parameter Parakeet model, not by Apple's dictation. Tested with computer voices, clean and with road noise added, and through the air. Not yet tested in a moving car |
 | Sleeping when the car is off | Stops the microphone, GPS and screen 3 minutes after power goes. Checked with a faked charger; **battery life while parked isn't measured yet** |
 | Opening things in the main phone's apps (Spotify, YouTube, Audible) | The dock starts Siri on the main phone over Bluetooth and says the request out loud. It played a named Spotify song once, then **failed in the next session**; the cause isn't known yet. YouTube and Audible are untested. Play, pause and skip work for whichever app played last |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
@@ -66,6 +68,8 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
    ```
 
    This script is **untested as a whole**. It repeats steps that worked when run by hand, so read it first. It also turns on Dictation, because Apple only delivers the offline speech model while Dictation is on.
+
+   Recommended: `tools/build-ears.sh`, then `tools/build-ears.sh send`, then `./deploy.sh`. This builds the phone's own speech engine and downloads its models (about 140 MB). Without it the app falls back to Apple's dictation, which mishears more and uses about half a core all the time. The script repeats steps that worked by hand; it hasn't been run from start to finish.
 7. **Pair the phone with your everyday phone** in Bluetooth settings, and keep Personal Hotspot's "Allow Others to Join" on there.
 
 ### Dock mode

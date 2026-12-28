@@ -17,7 +17,7 @@ codesign -fs - --entitlements tools/usage.entitlements build/usage
 send() { COPYFILE_DISABLE=1 tar --no-xattrs -cf - "$@"; }   # uncompressed: the phone may have no gzip
 ./phone.sh 'mkdir -p ~/cc ~/assistant/brain ~/setup'
 send -C build/cc node NodeMobile cli.js package.json compat.cjs | ./phone.sh 'tar -xf - -C ~/cc'
-send -C brain brain.py music.py phone.py try.py | ./phone.sh 'tar -xf - -C ~/assistant/brain'
+send -C brain brain.py music.py phone.py try.py driving | ./phone.sh 'tar -xf - -C ~/assistant/brain'
 send -C build btnet speechmodel usage openapp btmusic btphone btnotes loud | ./phone.sh 'tar -xf - -C ~/setup'
 send tools/strip.sh tools/local.car.btnet.plist tools/local.car.open.plist brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
 # The phone gets only what the brain needs. SSH_PASS stays on this computer.

@@ -54,7 +54,12 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - The model must not turn an area average into one station's price. It did in testing, until told that a price counts only when a page names that station with it. Send the town and zip code too: web searches need them, not coordinates.
 - Require on-device recognition. Without it, iOS sends everything the microphone hears to Apple, and refuses to when the app is in the background.
 - On-device recognition needs Apple's offline model, which arrives only while Dictation is on. `tools/speechmodel.m` turns it on and asks for the model. Don't disable `triald`, `assistantd` or `localspeechrecognition` to save power: the model and recognition depend on them.
-- Recognition running all the time used about 60% of one CPU core on an iPhone X. That's still unsolved. One idea is to feed it sound only when something is louder than the background.
+- Apple's recogniser, running all the time, used more than half a CPU core on an iPhone X and misheard "Claude" often. `app/Ears.swift` replaces it: a tiny detector (Silero) notices speech, and only then does a small model (Parakeet, 110M parameters) decode the last few seconds. An iPhone X from 2017 decodes 3 seconds of sound in about 0.25 s, so it can decode the whole sentence again every 0.7 s and show the words live.
+- No separate wake-word model is needed. In tests with 5 computer voices, dedicated wake-word models heard "Hey Claude" in road noise less often than simply transcribing the opening and matching a pattern (which lets through near misses such as "Hey, Cloud"). Check the pattern against ordinary phrases that sound alike, too.
+- Keep about 2 seconds of sound from before the detector reacts. It reacts late in road noise, and the missing piece is always the "Hey".
+- The model hears the sentence afresh every time, so the wake words can change halfway ("April, what is..."). Drop their sound once they've been recognised and a pause follows.
+- Test listening without a speaker: `car://hear?file=...` in a test build plays a recording into the microphone's place, in real time and in silence.
+- When there's no internet, say so at once. Connecting a UDP socket tells you whether there is a route without sending anything.
 
 **Speed**
 - Measure first. iOS's `ps` can't see other processes, so use `tools/usage.c`. The dashboard went from 56% of a core to about 6% by moving its animated glow from drawn frames to Core Animation layers, dropping blur over the live map, and ignoring GPS jitter while parked. Rewriting it in another language would not have helped: the cost was in drawing.
@@ -70,6 +75,7 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - An app signed with the entitlements in `car.entitlements` can open other apps from the background, which is how the assistant opens Maps.
 - To test the whole path without speaking, use the `DEV=1` build and its `car://ask` link, and watch `~/brain.log`. Go back to a normal build afterwards.
 - To see the app's screen without holding the phone, let the app draw its own layers into a picture (`car://shot`). The system screenshot calls returned nothing here. Fake calls and texts found overlaps that reading the code had not.
+- Layer drawings that work in a Mac preview can crash in the app: a view joins the window before it has a size. Start animations only after the first layout.
 - Extra entitlements can break things: signed as a platform app, the app could no longer start web views.
 - After adding a service, check the crash reports in `/var/mobile/Library/Logs/CrashReporter`. A helper that restarts by itself hides its crashes, and here each one could also drop the Bluetooth internet.
 - "Couldn't do it before" may be out of date. Running Claude Code on iOS looked impossible until someone checked the older versions.

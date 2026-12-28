@@ -1,3 +1,4 @@
+import AVFoundation
 import MapKit
 import SwiftUI
 
@@ -41,6 +42,11 @@ struct Dashboard: View {
     @State private var welcome = true
     /// Directions keep the screen once you are talking; the call moves into a bar.
     private var fullCall: Bool { phone.call.on && (directions.route == nil || phone.call.state != "in a call") }
+    @State private var moving = false
+    /// Nothing else wants the screen, so a little friend may have it.
+    private var free: Bool { !welcome && !talking && !car.parked && car.state != .blocked && directions.route == nil && !phone.call.on && car.unread.isEmpty }
+    /// Two limits with a gap between them, so creeping in traffic doesn't make it jump back and forth.
+    private var pace: Int { let v = car.location?.speed ?? 0; return v > 2.5 ? 2 : v < 1 ? 0 : 1 }
     private var talking: Bool { [.listening, .thinking, .speaking].contains(car.state) }
 
     var body: some View {
@@ -57,6 +63,9 @@ struct Dashboard: View {
                 if welcome {
                     Welcome(name: Bundle.main.infoDictionary?["DriverName"] as? String ?? "").transition(.opacity.combined(with: .scale(scale: 1.06)))
                 } else {
+                    if free && !moving {
+                        Buddy(calm: false, size: upright ? min(340, g.size.width - 30) : min(320, g.size.height - 30)).padding(.leading, upright ? 0 : 190).transition(.scale(scale: 0.6).combined(with: .opacity))
+                    }
                     if upright { tall } else { wide }
                     if fullCall && !talking { CallScreen(upright: upright).transition(.opacity) }
                     else if !car.unread.isEmpty && !phone.call.on {
@@ -84,6 +93,11 @@ struct Dashboard: View {
         .onChange(of: phone.call.state == "in a call") { if $0 { car.callRings() } }   // a call made or answered on the main phone may never ring here
         .onChange(of: phone.call.on) { if !$0 { car.callEnded() } }
         .animation(.easeInOut(duration: 0.9), value: welcome)
+        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: free)
+        .animation(.spring(response: 0.6, dampingFraction: 0.85), value: moving)
+        .task(id: pace) {
+            if pace == 2 { moving = true } else if pace == 0, moving, (try? await Task.sleep(nanoseconds: 4_000_000_000)) != nil { moving = false }
+        }
         .overlay { if car.parked { Color.black.ignoresSafeArea().onTapGesture(perform: car.wokenByHand) } }   // black costs an OLED screen nothing
         .onChange(of: car.parked) { if !$0 { greet() } }
         .onAppear(perform: greet)
@@ -93,7 +107,7 @@ struct Dashboard: View {
     private var wide: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
-                if directions.route != nil { TurnCard(); Spacer(minLength: 0); if !talking { TripCard() } } else { if !talking { Clock() }; Spacer(minLength: 0) }
+                if directions.route != nil { TurnCard(); Spacer(minLength: 0); if !talking { TripCard() } } else { if !talking { Clock() }; Spacer(minLength: 0); if free && moving { Buddy(calm: true, size: music.title.isEmpty ? 150 : 100).transition(.opacity); Spacer(minLength: 0) } }
                 if phone.call.on { CallBar() } else if !talking && !music.title.isEmpty { MusicCard() }
             }
             .frame(width: 300, alignment: .leading).transition(.move(edge: .leading).combined(with: .opacity))
@@ -110,7 +124,7 @@ struct Dashboard: View {
                 if directions.route == nil { Speed(location: car.location) }
             }
             Spacer()
-            HStack(alignment: .bottom) { if directions.route != nil { Speed(location: car.location) }; Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
+            HStack(alignment: .bottom) { if directions.route != nil { Speed(location: car.location) } else if free && moving { Buddy(calm: true, size: 130).transition(.opacity) }; Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
             if !talking {
                 if directions.route != nil { TripCard() }
                 if !phone.call.on && !music.title.isEmpty { MusicCard() }
@@ -367,9 +381,23 @@ extension CLLocationCoordinate2D {
 }
 
 #if DEVTOOLS
-/// car://ask?text=..., car://shot, car://turn?to=wide|tall, car://at?place=lat,lon and car://drive?speed=13, for testing over the cable. Left out of normal builds.
+/// car://ask?text=..., car://hear?file=..., car://shot, car://turn?to=wide|tall, car://at?place=lat,lon and car://drive?speed=13, for testing over the cable. Left out of normal builds.
 enum DevTools {
     static var pretending = false
+    /// car://hear?file=/path/clip.wav plays a recording into the microphone's place, in real time and without a sound.
+    final class Recording {
+        private let lock = NSLock()
+        private var file: AVAudioFile?
+        func open(_ path: String) { lock.lock(); file = try? AVAudioFile(forReading: URL(fileURLWithPath: path)); lock.unlock() }
+        func next(for live: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+            lock.lock(); defer { lock.unlock() }
+            guard let f = file else { return live }
+            let n = AVAudioFrameCount(Double(live.frameLength) / live.format.sampleRate * f.processingFormat.sampleRate)
+            guard f.framePosition < f.length, let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: n), (try? f.read(into: b, frameCount: n)) != nil else { file = nil; return live }
+            return b
+        }
+    }
+    static let sound = Recording()
     private static var timer: Timer?, gone = 0.0
     private static func be(_ c: CLLocationCoordinate2D, _ speed: Double, _ course: Double, _ car: Assistant) {
         car.locationManager(CLLocationManager(), didUpdateLocations: [CLLocation(coordinate: c, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: course, speed: speed, timestamp: Date())])
@@ -386,10 +414,13 @@ enum DevTools {
     static func open(_ url: URL, _ car: Assistant, _ phone: MainPhone) {
         let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
         if url.host == "ask" { car.send(text) }
+        if url.host == "hear" { sound.open(text) }
         if url.host == "call" { phone.pretending = text != "no call"; phone.show(.init(state: text, name: "Sam Rivera", number: "555 010 0199", seconds: text == "in a call" ? 75 : nil)) }
         if url.host == "text" { if text.isEmpty { car.forgetTexts() } else { car.arrived(.init(handle: UUID().uuidString, from: text)) } }
         if url.host == "at" { let n = text.split(separator: ",").compactMap { Double($0) }; if n.count == 2 { pretending = true; be(.init(latitude: n[0], longitude: n[1]), 0, 0, car) } }
         if url.host == "power" { car.pretendUnplugged = text == "off" ? true : nil; car.powerChanged() }
+        if url.host == "buddy" { Buddy.Turn.shared.hidden = text == "none"; Buddy.Turn.shared.kind = Buddy.Kind(rawValue: text) ?? .plush }
+        if url.host == "speed" { pretending = true; be(car.location?.coordinate ?? .init(latitude: 41.5868, longitude: -93.6250), Double(text) ?? 0, 0, car) }
         if url.host == "drive" { drive(Double(text) ?? 13, car) }
         if url.host == "turn", let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: text == "tall" ? .portrait : .landscapeRight)) { _ in }
