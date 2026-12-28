@@ -20,7 +20,7 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 
 **Use Claude Code, not the API.** The owner has a subscription, not an API key. `claude setup-token` gives a long-lived token for that subscription, and it is meant for Claude Code only. So the brain starts Claude Code as a program and talks to it over its JSON stream. Don't use that token to call the API directly. How Claude Code runs on iOS at all is in `reference/claude-on-ios.md`.
 
-**A small server sits between the app and Claude.** `brain/brain.py` keeps one Claude process open, because starting it takes seconds. It turns Claude's streaming text into sentences and makes speech for each one while the next is still being written, so the first words come early. Thinking is off and effort is low for the same reason. Only web search is allowed: a voice in a car should not be able to run commands.
+**A small server sits between the app and Claude.** `brain/brain.py` keeps one Claude process open, because starting it takes seconds. It turns Claude's streaming text into sentences and makes speech for each one while the next is still being written, so the first words come early. Thinking is off and effort is low for the same reason. On a computer only web search is allowed. On the dedicated phone Claude also gets a shell, so it can do real jobs; sending and calling go through the draft check below.
 
 **Claude acts through short markers.** It writes `[[navigate: place]]` or `[[home]]` and the brain turns that into an event for the app. This needs no extra round trip, unlike a tool call. The prompt makes it offer first ("Want me to pull up the map?") and act only on a yes.
 
@@ -39,6 +39,11 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - After a restart iOS can forget a jailbreak app exists ("FBSApplicationLibrary returned nil"), so opening it fails with nothing on screen. Run `uicache -p` on its folder and try again; `tools/openapp.m` does this.
 - Home-screen icons can be hidden by listing them under `ignored` in SpringBoard's `IconState.plist`, which is read only when the home screen starts.
 - A jailbroken iPhone can act as the car for a normal iPhone. `bluetoothd` has no hands-free or message client, but the private `CBClassicPeer` opens the raw serial channel (L2CAP 3), and `tools/btphone.m` speaks the calling and message protocols on top. Pause briefly between writes: frames sent back to back get merged, and the main phone drops all but the first.
+- Keep one link open for calls and texts instead of connecting for each request. It makes hanging up take a second instead of six, and lets the screen show an incoming call at once. Open the message channel once and keep it: the main phone refuses it a second time on the same link.
+- Do plain commands ("hang up", "pause", "next song") in the brain without asking Claude. They finish in about a second. Match the whole sentence, so "play some jazz" still goes to Claude.
+- Claude sometimes writes its answer before its last command and nothing after. If working notes are dropped, keep the last one and say it when nothing else follows, or the driver hears silence.
+- Nothing may talk over a phone call: announcements wait, and Claude stops speaking when a call rings.
+- Apple's notification service gives every app's notifications to the paired phone. Ask which app each one is from first, and request the words only for the apps the owner chose.
 - The main phone answers "forbidden" for texts until its owner turns on Show Message Notifications in Bluetooth settings. Here the switch was found after the first hands-free connection.
 - Don't rely on the prompt alone for sending. The brain keeps the draft and releases it only when the driver has spoken again and said yes. The model still has a shell, so this stops mistakes, not a determined attack.
 - The model must not turn an area average into one station's price. It did in testing, until told that a price counts only when a page names that station with it. Send the town and zip code too: web searches need them, not coordinates.
@@ -55,6 +60,9 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - The phone may lack `gzip`, `awk`, `top` and signing tools. Send plain tar files, with `COPYFILE_DISABLE=1` so macOS doesn't add `._` files. Build and sign on the Mac; ad-hoc signing is enough.
 - An app signed with the entitlements in `car.entitlements` can open other apps from the background, which is how the assistant opens Maps.
 - To test the whole path without speaking, use the `DEV=1` build and its `car://ask` link, and watch `~/brain.log`. Go back to a normal build afterwards.
+- To see the app's screen without holding the phone, let the app draw its own layers into a picture (`car://shot`). The system screenshot calls returned nothing here. Fake calls and texts found overlaps that reading the code had not.
+- Extra entitlements can break things: signed as a platform app, the app could no longer start web views.
+- After adding a service, check the crash reports in `/var/mobile/Library/Logs/CrashReporter`. A helper that restarts by itself hides its crashes, and here each one could also drop the Bluetooth internet.
 - "Couldn't do it before" may be out of date. Running Claude Code on iOS looked impossible until someone checked the older versions.
 
 ## Safety

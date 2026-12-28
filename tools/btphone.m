@@ -2,6 +2,7 @@
 // for texts, turning on Settings > Bluetooth > (i) next to this phone > Show Message Notifications.
 //   btphone status | call <number> | answer | hangup
 //   btphone messages [inbox|sent] [count] | read <handle> | text <number>   (the message itself comes on standard input)
+//   btphone serve : stays connected as the hands-free device, one JSON request per line in, answers and call events out
 // Prints one JSON object. Phone numbers and messages are never logged.
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <Foundation/Foundation.h>
@@ -19,7 +20,10 @@ static void finish(NSDictionary *d) {
 }
 
 // MARK: serial link (RFCOMM). bluetoothd offers no client for it, but it does open the raw channel underneath.
-static int sock = -1, line, answered = -1, answer; static long credits, taken; static NSMutableData *got, *raw;
+@interface Channel : NSObject @property int line; @property long credits, taken; @property NSMutableData *got; @property BOOL open; @end
+@implementation Channel @end
+static int sock = -1, answered = -1, answer; static NSMutableData *raw; static NSMutableDictionary<NSNumber *, Channel *> *channels;
+static Channel *hands, *msgs;
 static uint8_t crc(const uint8_t *p, int n) { uint8_t f = 0xff; while (n--) { f ^= *p++; for (int i = 0; i < 8; i++) f = f & 1 ? (f >> 1) ^ 0xe0 : f >> 1; } return 0xff - f; }
 static void frame(int to, int control, const uint8_t *p, int n, int grant) {
     uint8_t b[600]; int l = 0; b[l++] = to << 2 | 3; b[l++] = control;
@@ -38,10 +42,10 @@ static BOOL pump(double s) {   // reads once; NO when the link is closed
         const uint8_t *x = raw.bytes; int have = (int)raw.length; if (have < 4) break;
         int from = x[0] >> 2, control = x[1], head = 3, len = x[2] >> 1; if (!(x[2] & 1)) { len |= x[3] << 7; head = 4; }
         int extra = control == 0xff && from; if (have < head + extra + len + 1) break;
-        const uint8_t *q = x + head + extra; if (extra) credits += x[head];
-        if ((control & 0xef) != 0xef) { answered = from; answer = control & ~0x10; }
+        const uint8_t *q = x + head + extra; Channel *c = channels[@(from)]; if (extra) c.credits += x[head];
+        if ((control & 0xef) != 0xef) { answered = from; answer = control & ~0x10; if (answer == 0x43) { frame(from, 0x73, 0, 0, -1); channels[@(from)].open = NO; } }
         else if (!from) { if (len >= 4 && len <= 16 && q[0] == 0xe3) { uint8_t m[16]; memcpy(m, q, len); m[0] = 0xe1; frame(0, 0xef, m, len, -1); } }
-        else if (from == line && len) { [got appendBytes:q length:len]; if (++taken >= 60) { frame(line, 0xff, 0, 0, (int)taken); taken = 0; } }
+        else if (c && len) { [c.got appendBytes:q length:len]; if (++c.taken >= 60) { frame(from, 0xff, 0, 0, (int)c.taken); c.taken = 0; } }
         [raw replaceBytesInRange:NSMakeRange(0, head + extra + len + 1) withBytes:0 length:0];
     }
     return YES;
@@ -53,8 +57,8 @@ static BOOL until(double s, BOOL (^done)(void)) {
 }
 static BOOL ask(int to) { answered = -1; frame(to, 0x3f, 0, 0, -1); return until(8, ^{ return (BOOL)(answered == to); }) && answer == 0x63; }
 static id peer;
-static NSString *open_(int channel) {
-    raw = [NSMutableData data]; got = [NSMutableData data]; line = channel << 1;
+static NSString *link_(void) {
+    raw = [NSMutableData data]; channels = [NSMutableDictionary dictionary];
     id classic = [[NSClassFromString(@"CBClassicManager") alloc] initWithQueue:nil options:@{}];
     for (int i = 0; i < 12 && !peer; i++) { spin(0.25); peer = [[classic retrievePairedPeersWithOptions:@{}] firstObject]; }
     if (!peer) return @"no paired phone";
@@ -64,43 +68,61 @@ static NSString *open_(int channel) {
     [peer openL2CAPChannel:(unsigned short)3]; for (int i = 0; i < 40 && !opened; i++) spin(0.2);
     if (!opened || (sock = [opened socketFD]) < 0) return @"the main phone didn't open a link";
     keep = @[classic, opened]; fcntl(sock, F_SETFL, fcntl(sock, F_GETFL) & ~O_NONBLOCK);
-    if (!ask(0)) return @"the main phone refused the link";
-    uint8_t want[] = {0x83, 0x11, line, 0xf0, 0, 0, 0xf4, 0x01, 0, 7}; frame(0, 0xef, want, 10, -1); double t = CFAbsoluteTimeGetCurrent() + 0.4; while (CFAbsoluteTimeGetCurrent() < t) pump(0.1);
-    if (!ask(line)) return @"the main phone refused that service";
-    uint8_t ready[] = {0xe3, 0x05, line << 2 | 3, 0x8d}; frame(0, 0xef, ready, 4, -1); credits = 0; frame(line, 0xff, 0, 0, 200);
-    until(2, ^{ return (BOOL)(credits > 0); });
-    return nil;
+    return ask(0) ? nil : @"the main phone refused the link";
 }
-static void close_(void) { if (sock < 0) return; frame(line, 0x53, 0, 0, -1); pump(0.3); frame(0, 0x53, 0, 0, -1); pump(0.3); close(sock); [peer closeL2CAPChannel:(unsigned short)3]; spin(0.3); }
-static void put(NSData *d) {
+static Channel *open_(int number) {   // nil when refused
+    Channel *c = [Channel new]; c.line = number << 1; c.got = [NSMutableData data]; channels[@(c.line)] = c;
+    uint8_t want[] = {0x83, 0x11, c.line, 0xf0, 0, 0, 0xf4, 0x01, 0, 7}; frame(0, 0xef, want, 10, -1);
+    double t = CFAbsoluteTimeGetCurrent() + 0.4; while (CFAbsoluteTimeGetCurrent() < t) pump(0.1);
+    if (!ask(c.line)) return nil;
+    uint8_t ready[] = {0xe3, 0x05, c.line << 2 | 3, 0x8d}; frame(0, 0xef, ready, 4, -1); c.credits = 0; frame(c.line, 0xff, 0, 0, 200);
+    until(2, ^{ return (BOOL)(c.credits > 0); }); c.open = YES;
+    return c;
+}
+static void shut(Channel *c) { if (c.open) { frame(c.line, 0x53, 0, 0, -1); pump(0.3); c.open = NO; } }
+static void logout(void);
+static void close_(void) { if (sock < 0) return; if (msgs.open) logout(); shut(msgs); shut(hands); frame(0, 0x53, 0, 0, -1); pump(0.3); close(sock); [peer closeL2CAPChannel:(unsigned short)3]; spin(0.3); }
+static void put(Channel *c, NSData *d) {
     for (NSUInteger i = 0; i < d.length; i += 400) {
-        until(3, ^{ return (BOOL)(credits > 0); }); credits--;
-        frame(line, 0xef, (const uint8_t *)d.bytes + i, (int)MIN(400, d.length - i), -1);
+        until(3, ^{ return (BOOL)(c.credits > 0); }); c.credits--;
+        frame(c.line, 0xef, (const uint8_t *)d.bytes + i, (int)MIN(400, d.length - i), -1);
     }
 }
 
 // MARK: calls (Hands-Free Profile)
+static BOOL changed;   // the main phone reported something about a call by itself
 static NSString *at(NSString *command, double wait) {
-    got.length = 0; put([[command stringByAppendingString:@"\r"] dataUsingEncoding:NSUTF8StringEncoding]);
-    NSString *(^text)(void) = ^{ return [[NSString alloc] initWithData:got encoding:NSISOLatin1StringEncoding] ?: @""; };
+    if ([[[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding] rangeOfString:@"RING|\\+CIEV: *[237]," options:NSRegularExpressionSearch].length) changed = YES;
+    hands.got.length = 0; put(hands, [[command stringByAppendingString:@"\r"] dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *(^text)(void) = ^{ return [[NSString alloc] initWithData:hands.got encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding]; };
     until(wait, ^{ NSString *t = text(); return (BOOL)([t containsString:@"\r\nOK\r\n"] || [t containsString:@"ERROR"]); });
     return text();
 }
+static NSString *handsfree(void) {
+    if (hands.open) return nil;
+    if (!(hands = open_(HANDSFREE))) return @"the main phone refused calls";
+    at(@"AT+BRSF=20", 2); at(@"AT+CIND=?", 2); at(@"AT+CIND?", 2); at(@"AT+CMER=3,0,0,1", 2); at(@"AT+CLIP=1", 2);
+    return nil;
+}
+static NSDictionary *callState(void) {   // 0 active, 1 held, 2 dialing, 3 ringing there, 4 ringing here, 5 waiting
+    NSString *r = at(@"AT+CLCC", 2); NSArray *names = @[@"in a call", @"on hold", @"dialing", @"ringing", @"incoming", @"waiting"];
+    NSRegularExpression *x = [NSRegularExpression regularExpressionWithPattern:@"\\+CLCC: *\\d+,\\d+,(\\d+),\\d+,\\d+(?:,\"([^\"]*)\",\\d+(?:,\"([^\"]*)\")?)?" options:0 error:nil];
+    NSTextCheckingResult *m = [x firstMatchInString:r options:0 range:NSMakeRange(0, r.length)];
+    if (!m) return @{@"state": @"no call"};
+    NSString *(^part)(int) = ^NSString *(int i) { return [m rangeAtIndex:i].location == NSNotFound ? @"" : [r substringWithRange:[m rangeAtIndex:i]]; };
+    // The main phone sends the contact's name when it knows it, otherwise the number again. Invisible direction marks come with it.
+    NSMutableCharacterSet *junk = [NSCharacterSet.controlCharacterSet mutableCopy]; [junk formUnionWithCharacterSet:NSCharacterSet.whitespaceCharacterSet]; [junk addCharactersInRange:NSMakeRange(0x2000, 0x70)]; [junk addCharactersInRange:NSMakeRange(0xa0, 1)];
+    return @{@"state": names[MIN(5, part(1).intValue)], @"number": part(2), @"name": [part(3) stringByTrimmingCharactersInSet:junk]};
+}
 static NSDictionary *calls(NSString *what, NSString *number) {
-    at(@"AT+BRSF=20", 2); at(@"AT+CIND=?", 2); at(@"AT+CIND?", 2); at(@"AT+CMER=3,0,0,1", 2);
-    NSString *(^state)(void) = ^NSString *{   // 0 active, 1 held, 2 dialing, 3 ringing there, 4 ringing here
-        NSString *r = at(@"AT+CLCC", 2); NSRange x = [r rangeOfString:@"\\+CLCC: *\\d+,\\d+,\\d+" options:NSRegularExpressionSearch];
-        if (x.location == NSNotFound) return @"no call";
-        int s = [[r substringWithRange:x] componentsSeparatedByString:@","][2].intValue;
-        return s < 6 ? @[@"in a call", @"call on hold", @"dialing", @"ringing", @"incoming call", @"call waiting"][s] : @"in a call";
-    };
+    NSString *problem = handsfree(); if (problem) return @{@"problem": problem};
     NSString *r = @"OK";
-    if ([what isEqual:@"call"]) { if (![state() isEqual:@"no call"]) return @{@"problem": @"there's already a call"}; r = at([NSString stringWithFormat:@"ATD%@;", number], 5); }
+    if ([what isEqual:@"call"]) { if (![callState()[@"state"] isEqual:@"no call"]) return @{@"problem": @"there's already a call"}; r = at([NSString stringWithFormat:@"ATD%@;", number], 5); }
     if ([what isEqual:@"answer"]) r = at(@"ATA", 4);
     if ([what isEqual:@"hangup"]) r = at(@"AT+CHUP", 4);
-    if ([r containsString:@"ERROR"] || ![r containsString:@"OK"]) return @{@"problem": @"the main phone refused", @"state": state()};
-    if (![what isEqual:@"status"]) until(1, ^{ return NO; });
-    return @{@"state": state()};
+    if ([r containsString:@"ERROR"] || ![r containsString:@"OK"]) return @{@"problem": [what isEqual:@"hangup"] ? @"there's no call to end" : [what isEqual:@"answer"] ? @"nobody is calling" : @"the main phone refused"};
+    if (![what isEqual:@"status"]) until(0.6, ^{ return NO; });
+    return callState();
 }
 
 // MARK: texts (Message Access Profile)
@@ -110,7 +132,7 @@ static void head(NSMutableData *d, uint8_t id, NSData *v) { uint16_t n = CFSwapI
 static void number(NSMutableData *d, uint8_t id, uint32_t v) { v = CFSwapInt32HostToBig(v); [d appendBytes:&id length:1]; [d appendBytes:&v length:4]; }
 static NSData *name(NSString *s) { NSMutableData *d = [[s dataUsingEncoding:NSUTF16BigEndianStringEncoding] mutableCopy]; if (s.length) [d appendBytes:"\0\0" length:2]; return d; }
 static int talk(NSMutableData *d, NSData **reply) {   // sends one packet and waits for the whole answer
-    uint16_t n = CFSwapInt16HostToBig(d.length); [d replaceBytesInRange:NSMakeRange(1, 2) withBytes:&n]; got.length = 0; put(d);
+    uint16_t n = CFSwapInt16HostToBig(d.length); [d replaceBytesInRange:NSMakeRange(1, 2) withBytes:&n]; NSMutableData *got = msgs.got; got.length = 0; put(msgs, d);
     NSUInteger (^size)(void) = ^NSUInteger { const uint8_t *b = got.bytes; return got.length < 3 ? NSUIntegerMax : b[1] << 8 | b[2]; };
     if (!until(12, ^{ return (BOOL)(got.length >= 3 && got.length >= size()); })) return 0;
     if (reply) *reply = [got subdataWithRange:NSMakeRange(0, size())];
@@ -134,6 +156,7 @@ static NSString *login(void) {
     for (NSString *folder in @[@"telecom", @"msg"]) { d = packet(0x85); [d appendBytes:"\x02\x00" length:2]; number(d, 0xcb, connection); head(d, 0x01, name(folder)); if (talk(d, nil) != 0xa0) return @"the message folders didn't open"; }
     return nil;
 }
+static void logout(void) { NSMutableData *d = packet(0x81); number(d, 0xcb, connection); talk(d, nil); }
 static NSData *fetch(NSString *type, NSString *what, NSData *options, int *code) {
     NSMutableData *d = packet(0x83), *all = [NSMutableData data]; number(d, 0xcb, connection);
     NSMutableData *t = [[type dataUsingEncoding:NSASCIIStringEncoding] mutableCopy]; [t appendBytes:"\0" length:1];
@@ -178,29 +201,65 @@ static NSDictionary *text(NSString *to, NSString *say) {
     return code == 0xa0 ? @{@"sent": @YES} : @{@"problem": [NSString stringWithFormat:@"the main phone didn't take the message (%#x)", code]};
 }
 
-int main(int n, char **v) { @autoreleasepool {
-    NSString *what = n > 1 ? @(v[1]) : @"", *arg = n > 2 ? @(v[2]) : @"", *say = nil;
+static NSDictionary *run(NSString *what, NSArray<NSString *> *args, NSString *say) {
+    NSString *arg = args.firstObject ?: @"";
     BOOL call = [@[@"status", @"call", @"answer", @"hangup"] containsObject:what], msg = [@[@"messages", @"read", @"text"] containsObject:what];
-    if (!call && !msg) return finish(@{@"problem": @"btphone status | call | answer | hangup | messages | read | text"}), 2;
+    if (!call && !msg) return @{@"problem": @"btphone serve | status | call | answer | hangup | messages | read | text"};
     if ([what isEqual:@"call"] || [what isEqual:@"text"]) {
         arg = [[arg componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ()-."]] componentsJoinedByString:@""];
-        if ([arg rangeOfString:@"^\\+?[0-9]{3,15}$" options:NSRegularExpressionSearch].location == NSNotFound) return finish(@{@"problem": @"that isn't a phone number"}), 2;
+        if ([arg rangeOfString:@"^\\+?[0-9]{3,15}$" options:NSRegularExpressionSearch].location == NSNotFound) return @{@"problem": @"that isn't a phone number"};
     }
-    if ([what isEqual:@"read"] && [arg rangeOfString:@"^[0-9A-Fa-f]{1,32}$" options:NSRegularExpressionSearch].location == NSNotFound) return finish(@{@"problem": @"that isn't a message handle"}), 2;
-    if ([what isEqual:@"text"]) {
-        say = [[[NSString alloc] initWithData:[NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile] encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        if (!say.length) return finish(@{@"problem": @"the message is empty"}), 2;
+    if ([what isEqual:@"read"] && [arg rangeOfString:@"^[0-9A-Fa-f]{1,32}$" options:NSRegularExpressionSearch].location == NSNotFound) return @{@"problem": @"that isn't a message handle"};
+    say = [say stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([what isEqual:@"text"] && !say.length) return @{@"problem": @"the message is empty"};
+    if (call) return calls(what, arg);
+    // The main phone refuses this channel a second time on the same link, so once open it stays open.
+    if (!msgs.open) {
+        if (!(msgs = open_(MESSAGES))) return @{@"problem": @"the main phone refused messages"};
+        NSString *problem = login(); if (problem) { shut(msgs); return @{@"problem": problem}; }
     }
-    int lock = open("/var/jb/var/mobile/.btphone.lock", O_CREAT | O_RDWR, 0600); flock(lock, LOCK_EX);   // one link at a time
-    alarm(50);
-    NSString *problem = open_(call ? HANDSFREE : MESSAGES); NSDictionary *out;
-    if (!problem && msg) problem = login();
-    if (problem) out = @{@"problem": problem};
-    else if (call) out = calls(what, arg);
-    else if ([what isEqual:@"messages"]) out = messages([arg isEqual:@"sent"] ? @"sent" : @"inbox", n > 3 ? MAX(1, MIN(50, atoi(v[3]))) : 10);
-    else if ([what isEqual:@"read"]) out = read_(arg);
-    else out = text(arg, say);
-    if (!problem && msg) { NSMutableData *d = packet(0x81); number(d, 0xcb, connection); talk(d, nil); }
+    if ([what isEqual:@"messages"]) return messages([arg isEqual:@"sent"] ? @"sent" : @"inbox", args.count > 1 ? MAX(1, MIN(50, args[1].intValue)) : 10);
+    return [what isEqual:@"read"] ? read_(arg) : text(arg, say);
+}
+/// Stays connected: takes {"id", "do", "args", "text"} per line, answers with the same id, and reports calls as they happen.
+static int serve(void) {
+    NSString *problem = link_() ?: handsfree(); if (problem) return finish(@{@"event": @"link", @"problem": problem}), 1;
+    finish(@{@"event": @"link", @"connected": @YES});
+    NSMutableData *in = [NSMutableData data]; __block NSDictionary *last = nil; __block double again = 0;
+    void (^report)(void) = ^{
+        changed = NO; NSDictionary *now = callState(); BOOL idle = [now[@"state"] isEqual:@"no call"];
+        if (![now isEqual:last]) { NSMutableDictionary *d = [now mutableCopy]; d[@"event"] = @"call"; finish(d); }
+        last = now; again = idle ? 0 : CFAbsoluteTimeGetCurrent() + 1.5;   // follow a call closely until it is over
+    };
+    report();
+    while (hands.open) { @autoreleasepool {
+        if (!pump(0.2)) break;
+        spin(0.005);
+        NSString *heard = [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding];
+        if (changed || [heard rangeOfString:@"RING|\\+CIEV: *[237]," options:NSRegularExpressionSearch].length || (again && CFAbsoluteTimeGetCurrent() > again)) report();
+        else hands.got.length = 0;
+        fd_set r; FD_ZERO(&r); FD_SET(0, &r); struct timeval none = {0, 0};
+        if (select(1, &r, 0, 0, &none) <= 0) continue;
+        uint8_t b[4096]; ssize_t n = read(0, b, sizeof b); if (n <= 0) break;   // whoever started this is gone
+        [in appendBytes:b length:n];
+        for (NSRange e; (e = [in rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, in.length)]).location != NSNotFound;) {
+            NSDictionary *q = [NSJSONSerialization JSONObjectWithData:[in subdataWithRange:NSMakeRange(0, e.location)] options:0 error:nil];
+            [in replaceBytesInRange:NSMakeRange(0, NSMaxRange(e)) withBytes:0 length:0]; if (![q isKindOfClass:NSDictionary.class]) continue;
+            NSMutableArray *args = [NSMutableArray array]; if ([q[@"args"] isKindOfClass:NSArray.class]) for (id a in q[@"args"]) [args addObject:[a description]];
+            NSMutableDictionary *out = [run([q[@"do"] description], args, [q[@"text"] isKindOfClass:NSString.class] ? q[@"text"] : @"") mutableCopy]; out[@"id"] = q[@"id"] ?: @0; finish(out); changed = YES;
+        }
+    } }
+    finish(@{@"event": @"link", @"connected": @NO}); close_(); return 0;
+}
+
+int main(int n, char **v) { @autoreleasepool {
+    setvbuf(stdout, NULL, _IOLBF, 0); signal(SIGPIPE, SIG_IGN);
+    NSString *what = n > 1 ? @(v[1]) : @"", *say = nil; NSMutableArray *args = [NSMutableArray array]; for (int i = 2; i < n; i++) [args addObject:@(v[i])];
+    int lock = open("/var/jb/var/mobile/.btphone.lock", O_CREAT | O_RDWR, 0600);   // the main phone accepts one link at a time
+    if (flock(lock, LOCK_EX | LOCK_NB)) return finish(@{@"problem": @"another btphone is connected"}), 1;
+    if ([what isEqual:@"serve"]) return serve();
+    if ([what isEqual:@"text"]) say = [[NSString alloc] initWithData:[NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile] encoding:NSUTF8StringEncoding];
+    alarm(50); NSString *problem = link_(); NSDictionary *out = problem ? @{@"problem": problem} : run(what, args, say);
     close_(); finish(out);
     return out[@"problem"] ? 1 : 0;
 } }

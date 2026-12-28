@@ -14,18 +14,19 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | The assistant restarting after a crash | Works |
 | Dashboard: map, speed, clock, now playing | Built and running |
 | Finding nearby places | Works |
-| Turn-by-turn directions on the Car screen (spoken or muted) | Follows a simulated route correctly on a Mac. **Not yet confirmed on the phone or in a car** |
-| Upright and sideways layouts | Built, **not checked on the phone yet** |
+| Turn-by-turn directions on the Car screen (spoken or muted) | Followed a simulated drive on the phone, in both layouts. **Not yet used in a moving car** |
+| Upright and sideways layouts | Checked on the phone with pictures of every screen (the pictures leave out the map itself) |
 | Seeing and controlling music on the main phone, any app, over Bluetooth | Play and pause work, even when no music app was open. The sound comes from the main phone, meant for the car's own Bluetooth |
-| Spotify by name (`connect-spotify.sh`) | Built, **untested** |
-| Calls through the main phone, over Bluetooth | A test call connected. Doing it by voice is built, **not tried yet** |
-| Texts through the main phone, over Bluetooth | Listing them works, once "Show Message Notifications" is on for this phone. Sending is built, **not tried yet**. Contacts are refused, so names are learned |
+| Spotify by name (`connect-spotify.sh`) | Built, **untested**. Its AI DJ can't be started from outside the Spotify app |
+| Calls through the main phone, over Bluetooth | Calling by voice request and hanging up work, with a call screen that shows who and how long. During directions the call shrinks to a bar. **Answering an incoming call and the sound in a car are untested** |
+| Texts through the main phone, over Bluetooth | Listing, reading and sending work, once "Show Message Notifications" is on for this phone. A new text shows a banner within about 15 seconds and Claude offers to read it. Contacts are refused, so names are learned |
+| WeChat messages | The notification link connects, but **no real message has come through yet**. Reading only; replies aren't possible |
+| Audible, YouTube and other apps on the main phone | Play, pause and skip work for whichever app played last there. They can't be opened or searched from here |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
 | Opening Maps with directions | Built, not confirmed on the phone |
 | Saying "Hey Claude" | Wakes the phone, but needed repeating. The newer matching here hasn't been tried by voice yet |
 | Surviving a full restart | **No.** The jailbreak must be loaded again from a computer. After a userspace restart (jailbreak still loaded) the brain and Bluetooth services came back by themselves |
-| Spotify control, calls, messages, WeChat, podcasts | Not built |
 
 ## What you need
 
@@ -87,7 +88,7 @@ After changing the app, run `./deploy.sh`. After changing `brain/brain.py`, copy
 
 You can also run the brain on a computer with `python3 brain/brain.py`. Point `BRAIN_URL` at that computer and rebuild the app.
 
-`DEV=1 ./deploy.sh` builds a version that takes `car://ask?text=...` links, for testing without speaking. Any app on the phone can use those links, so go back to a normal build afterwards.
+`DEV=1 ./deploy.sh` builds a version that takes `car://ask?text=...` links, for testing without speaking. Others pretend a call (`car://call?s=incoming`), a text, a place or a drive, and `car://shot` saves a picture of the screen; see `DevTools` in `app/CarApp.swift`. Any app on the phone can use those links, so go back to a normal build afterwards.
 
 ## Keep the token safe
 
@@ -110,6 +111,7 @@ btnet keeps the Bluetooth internet link up while the phone is charging and has n
 | `brain/` | `~/assistant/` | Keeps one Claude process warm and streams answers sentence by sentence. Service: `local.car.brain` |
 | `phone-claude/` | `~/cc/` | Node launcher, iOS fixes for Claude Code, download and sign-in scripts |
 | `tools/btnet.m` | `/var/jb/usr/bin/btnet` | Bluetooth reconnect. Service: `local.car.btnet` |
+| `tools/btmusic.m`, `btphone.m`, `btnotes.m` | `/var/jb/usr/bin/` | Music, calls and texts, and WeChat alerts from the main phone. The brain keeps all three running |
 | `tools/speechmodel.m`, `usage.c` | `~/setup/` | Offline speech model download; CPU and memory per process |
 | `phone.sh`, `claude-phone` | | Run a command on the phone; open Claude Code on the computer with control of the phone |
 

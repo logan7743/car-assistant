@@ -188,13 +188,40 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     /// After Claude asks something, only a short reply counts without the wake word. Longer talk is meant for someone else.
     private func finishCommand() {
         let words = command.split(separator: " ").count
+        if let message = offered {   // "Want me to read it?" is answered here, so Claude gets a whole request
+            offered = nil
+            if replyOnly {
+                if command.range(of: "\\b(yes|yeah|yep|yup|sure|ok|okay|read|please|go ahead)\\b", options: [.regularExpression, .caseInsensitive]) != nil, words < 8 { return readText(from: message.from, app: message.app) }
+                return idle()
+            }
+        }
         if words == 0 || replyOnly && words > 7 { idle() } else { send(command, reply: replyOnly) }
+    }
+
+    // MARK: Texts
+
+    private var offered: (from: String, app: String?)?
+    func announceText(from who: String, app: String? = nil) {
+        guard state == .waiting else { return AudioServicesPlaySystemSound(1007) }   // mid-conversation: only a sound and the banner
+        AudioServicesPlaySystemSound(1007)
+        let words = "New \(app.map { $0 + " message" } ?? "text") from \(who.rangeOfCharacter(from: .letters) == nil ? "a number I don't know" : who). Want me to read it?"
+        Task { @MainActor in
+            let audio = await Brain.post("/speak", ["text": words], wait: 4)
+            guard let audio, self.state == .waiting else { return }   // no good voice, no interruption: the banner is enough
+            self.offered = (who, app); self.announce(words, audio)
+        }
+    }
+    /// Someone is calling: stop talking and listening for a reply, so the ringing screen has the driver's attention.
+    func quiet() { if [.listening, .thinking, .speaking].contains(state) { stopAnswer(); offered = nil; idle() } }
+    func readText(from who: String, app: String? = nil) {
+        send(app.map { "Read me the newest \($0) message, from \(who)." } ?? "Read me the newest text in my inbox, from \(who), then ask if I want to reply.")
     }
 
     // MARK: Asking and answering
 
+    var asked: () -> Void = {}   // a question is on its way to Claude
     func send(_ text: String, reply: Bool = false) {
-        stopListening(); stopAnswer()
+        stopListening(); stopAnswer(); offered = nil; asked()
         armed = false; heardText = text; answer = ""; state = .thinking; streamDone = false
         let mine = turn, info = Bundle.main.infoDictionary ?? [:]
         guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/ask") else { return }
@@ -303,6 +330,9 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     }
     func locationManager(_ m: CLLocationManager, didUpdateLocations l: [CLLocation]) {
         guard let new = l.last else { return }
+        #if DEVTOOLS
+        if DevTools.pretending && m === places { return }
+        #endif
         directions.update(new)
         // Skip GPS jitter while parked: every published change redraws the screen.
         if let old = location, new.distance(from: old) < 3, abs(max(0, new.speed) - max(0, old.speed)) < 0.4 { return }

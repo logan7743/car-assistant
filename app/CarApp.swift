@@ -1,21 +1,22 @@
-import CoreImage
-import IOSurface
 import MapKit
 import SwiftUI
 
 @main struct CarApp: App {
     @StateObject private var car = Assistant()
     @StateObject private var music = NowPlaying()
+    @StateObject private var phone = MainPhone()
     var body: some Scene {
         WindowGroup {
-            Dashboard().environmentObject(car).environmentObject(music).environmentObject(car.directions)
+            Dashboard().environmentObject(car).environmentObject(music).environmentObject(car.directions).environmentObject(phone)
                 .preferredColorScheme(.dark).persistentSystemOverlays(.hidden).defersSystemGestures(on: .all).statusBarHidden()
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if UIApplication.shared.applicationState == .active { Phone.dock(true) } }
                 }
-                .onAppear { UIApplication.shared.isIdleTimerDisabled = true; car.start(); music.start() }
+                .onAppear { UIApplication.shared.isIdleTimerDisabled = true; music.start()
+                    phone.heard = music.heard; phone.arrived = { [weak phone] in if phone?.call.on != true { car.announceText(from: $0.from, app: $0.app) } }; car.asked = { [weak phone] in phone?.text = nil }; phone.start(); car.start()
+                }
                 #if DEVTOOLS
-                .onOpenURL { DevTools.open($0, car) }
+                .onOpenURL { DevTools.open($0, car, phone) }
                 #endif
         }
     }
@@ -33,7 +34,10 @@ struct Dashboard: View {
     @EnvironmentObject var car: Assistant
     @EnvironmentObject var music: NowPlaying
     @EnvironmentObject var directions: Navigator
+    @EnvironmentObject var phone: MainPhone
     @State private var welcome = true
+    /// Directions keep the screen once you are talking; the call moves into a bar.
+    private var fullCall: Bool { phone.call.on && (directions.route == nil || phone.call.state != "in a call") }
     private var talking: Bool { [.listening, .thinking, .speaking].contains(car.state) }
 
     var body: some View {
@@ -51,6 +55,12 @@ struct Dashboard: View {
                     Welcome(name: Bundle.main.infoDictionary?["DriverName"] as? String ?? "").transition(.opacity.combined(with: .scale(scale: 1.06)))
                 } else {
                     if upright { tall } else { wide }
+                    if fullCall && !talking { CallScreen(upright: upright).transition(.opacity) }
+                    else if let t = phone.text {
+                        TextBanner(from: t.from, app: t.app, read: { phone.text = nil; car.readText(from: t.from, app: t.app) }, close: { phone.text = nil })
+                            .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upright ? .top : .topTrailing).transition(.move(edge: .top).combined(with: .opacity))
+                            .task(id: t) { try? await Task.sleep(nanoseconds: 30_000_000_000); if phone.text == t { phone.text = nil } }
+                    }
                     if talking || car.state == .blocked {
                         Conversation().padding(.horizontal, 24).padding(.bottom, upright ? 60 : 0).transition(.opacity.combined(with: .offset(y: 14)))
                     }
@@ -61,6 +71,9 @@ struct Dashboard: View {
         .foregroundColor(.white)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: talking)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: directions.route)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: phone.call)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: phone.text)
+        .onChange(of: phone.call.ringing) { if $0 { car.quiet() } }
         .animation(.easeInOut(duration: 0.9), value: welcome)
         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) { welcome = false } }
     }
@@ -69,7 +82,7 @@ struct Dashboard: View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
                 if directions.route != nil && !talking { TurnCard(); Spacer(minLength: 0); TripCard() } else { Clock(); Spacer(minLength: 0) }
-                if !talking && !music.title.isEmpty { MusicCard() }
+                if phone.call.on { CallBar() } else if !talking && !music.title.isEmpty { MusicCard() }
             }
             .frame(width: 300, alignment: .leading).transition(.move(edge: .leading).combined(with: .opacity))
             Spacer()
@@ -88,8 +101,9 @@ struct Dashboard: View {
             HStack(alignment: .bottom) { if directions.route != nil { Speed(location: car.location) }; Spacer(); TalkButton(active: talking, tap: car.tapTalk) }
             if !talking {
                 if directions.route != nil { TripCard() }
-                if !music.title.isEmpty { MusicCard() }
+                if !phone.call.on && !music.title.isEmpty { MusicCard() }
             }
+            if phone.call.on { CallBar() }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
@@ -203,14 +217,12 @@ struct MusicCard: View {
     @EnvironmentObject var music: NowPlaying
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let cover = music.cover { Image(uiImage: cover).resizable().scaledToFill() }
-                else { Image(systemName: "music.note").font(.title2).frame(maxWidth: .infinity, maxHeight: .infinity).background(.white.opacity(0.1)) }
-            }.frame(width: 58, height: 58).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            // Bluetooth sends no cover art, so without one the title gets the room.
+            if let cover = music.cover { Image(uiImage: cover).resizable().scaledToFill().frame(width: 58, height: 58).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(music.title).font(.system(size: 17, weight: .semibold, design: .rounded)).lineLimit(1)
+                Text(music.title).font(.system(size: 17, weight: .semibold, design: .rounded)).lineLimit(2)
                 Text(music.artist).font(.system(size: 15, weight: .medium, design: .rounded)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
-            }
+            }.padding(.leading, music.cover == nil ? 6 : 0)
             Spacer(minLength: 0)
             Button(action: music.toggle) { Image(systemName: music.playing ? "pause.fill" : "play.fill").font(.system(size: 24)).frame(width: 44, height: 58) }
                 .buttonStyle(Press()).accessibilityLabel(music.playing ? "Pause" : "Play")
@@ -302,7 +314,7 @@ struct CarMap: UIViewRepresentable {
     }
     func updateUIView(_ map: MKMapView, context: Context) {
         let c = context.coordinator
-        map.layoutMargins = upright ? UIEdgeInsets(top: 160, left: 0, bottom: 200, right: 0) : UIEdgeInsets(top: 0, left: 310, bottom: 0, right: 0)
+        map.layoutMargins = upright ? UIEdgeInsets(top: 160, left: 0, bottom: route == nil ? 200 : 330, right: 0) : UIEdgeInsets(top: 0, left: 310, bottom: 0, right: 0)
         if route !== c.shown {
             c.shown = route; map.removeOverlays(map.overlays)
             if let route { map.addOverlay(route.polyline, level: .aboveRoads) }
@@ -334,31 +346,41 @@ extension CLLocationCoordinate2D {
 }
 
 #if DEVTOOLS
-/// car://ask?text=... and car://shot, for testing over the cable. Left out of normal builds.
+/// car://ask?text=..., car://shot, car://turn?to=wide|tall, car://at?place=lat,lon and car://drive?speed=13, for testing over the cable. Left out of normal builds.
 enum DevTools {
-    static func open(_ url: URL, _ car: Assistant) {
+    static var pretending = false
+    private static var timer: Timer?, gone = 0.0
+    private static func be(_ c: CLLocationCoordinate2D, _ speed: Double, _ course: Double, _ car: Assistant) {
+        car.locationManager(CLLocationManager(), didUpdateLocations: [CLLocation(coordinate: c, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: course, speed: speed, timestamp: Date())])
+    }
+    private static func drive(_ speed: Double, _ car: Assistant) {
+        timer?.invalidate(); gone = 0
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { t in
+            let p = car.directions.points, a = car.directions.along
+            guard let end = a.last, let i = a.lastIndex(where: { $0 <= gone }), i + 1 < p.count, gone < end else { t.invalidate(); return }
+            let f = (gone - a[i]) / max(0.1, a[i + 1] - a[i]), x = MKMapPoint(x: p[i].x + (p[i + 1].x - p[i].x) * f, y: p[i].y + (p[i + 1].y - p[i].y) * f)
+            be(x.coordinate, speed, (atan2(p[i + 1].x - p[i].x, p[i].y - p[i + 1].y) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360), car); gone += speed
+        }
+    }
+    static func open(_ url: URL, _ car: Assistant, _ phone: MainPhone) {
         let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value ?? ""
         if url.host == "ask" { car.send(text) }
+        if url.host == "call" { phone.show(.init(state: text, name: "Sam Rivera", number: "555 010 0199", seconds: text == "in a call" ? 75 : nil)) }
+        if url.host == "text" { phone.text = text.isEmpty ? nil : .init(handle: "0", from: text); if !text.isEmpty { car.announceText(from: text) } }
+        if url.host == "at" { let n = text.split(separator: ",").compactMap { Double($0) }; if n.count == 2 { pretending = true; be(.init(latitude: n[0], longitude: n[1]), 0, 0, car) } }
+        if url.host == "drive" { drive(Double(text) ?? 13, car) }
+        if url.host == "turn", let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: text == "tall" ? .portrait : .landscapeRight)) { _ in }
+        }
         if url.host == "shot" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: shoot) }
     }
+    /// Draws the app's own layers. The map comes out empty, because the graphics chip draws it.
     private static func shoot() {
-        let dir = "/var/mobile/Library/Caches/"
-        typealias Render = @convention(c) (UInt32, CFString, IOSurfaceRef, Int32, Int32) -> Void
-        var drawn: UIImage?, how = "none"
-        let size = UIScreen.main.nativeBounds.size, w = Int(size.width), h = Int(size.height)
-        let rgba: [CFString: Any] = [kIOSurfaceWidth: w, kIOSurfaceHeight: h, kIOSurfaceBytesPerElement: 4,
-                                     kIOSurfaceBytesPerRow: (w * 4 + 63) / 64 * 64, kIOSurfacePixelFormat: 0x42475241]
-        if let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CARenderServerRenderDisplay"), let surface = IOSurfaceCreate(rgba as CFDictionary) {
-            unsafeBitCast(f, to: Render.self)(0, "LCD" as CFString, surface, 0, 0)
-            let raw = CIImage(ioSurface: surface)
-            if let cg = CIContext().createCGImage(raw, from: raw.extent) { drawn = UIImage(cgImage: cg); how = "display" }
-        }
-        if drawn == nil, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.windows.first }).first {
-            drawn = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false) }; how = "window"
-        }
-        try? drawn?.pngData()?.write(to: URL(fileURLWithPath: dir + "car-shot.png"))
-        try? "state \(UIApplication.shared.applicationState.rawValue) capture \(how)"
-            .write(toFile: dir + "car-shot.txt", atomically: true, encoding: .utf8)
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.windows.first else { return }
+        let file = URL(fileURLWithPath: "/var/mobile/Library/Caches/car-shot.png")
+        let small = UIGraphicsImageRendererFormat(); small.scale = 1.25
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: small).image { window.layer.render(in: $0.cgContext) }
+        try? image.pngData()?.write(to: file)
     }
 }
 #endif

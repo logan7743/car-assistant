@@ -2,7 +2,6 @@
 # Compile the app and ad-hoc sign it. The result only runs on a jailbroken phone.
 set -euo pipefail
 cd "$(dirname "$0")"; while IFS='=' read -r k v; do case "$k" in BRAIN_URL|BRAIN_TOKEN|DRIVER_NAME) export "$k=$v";; esac; done < .env
-ENT=car.entitlements; [ -z "${DEV:-}" ] || ENT=dev.entitlements
 OUT=build/Car.app; rm -rf "$OUT"; mkdir -p "$OUT"
 xcrun --sdk iphoneos swiftc -O ${DEV:+-D DEVTOOLS} -swift-version 5 -parse-as-library -target arm64-apple-ios16.0 \
   -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" app/*.swift -o "$OUT/Car"
@@ -25,5 +24,5 @@ plistlib.dump({
     **({"CFBundleURLTypes": [{"CFBundleURLName": "local.car.assistant", "CFBundleURLSchemes": ["car"]}]} if os.environ.get("DEV") else {}),
 }, open(sys.argv[1], "wb"))
 P
-codesign --force --sign - --entitlements "$ENT" --identifier local.car.assistant "$OUT"
+codesign --force --sign - --entitlements car.entitlements --identifier local.car.assistant "$OUT"
 echo "Built $OUT"

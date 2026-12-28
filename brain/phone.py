@@ -6,6 +6,7 @@ phone.py read <handle>                   one whole message
 phone.py draft-text <number> <message>   prepares a text; read it back to the driver
 phone.py draft-call <number>             prepares a call; say who you are about to call
 phone.py confirm                         sends the text or places the call. Works only after the driver has answered yes
+phone.py wechat                          WeChat messages that arrived since the phone connected
 phone.py cancel | status | answer | hangup
 """
 import json, os, sys, urllib.request

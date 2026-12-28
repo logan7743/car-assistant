@@ -44,6 +44,7 @@ final class Navigator: NSObject, ObservableObject {
             }
         }
         route = new; left = along.last ?? new.distance
+        if let first = turns.first(where: { $0.at > 8 }) ?? turns.first { instruction = first.text; toTurn = first.at }   // shown until the car reaches the route
         log("following route, \(turns.count) turns, \(Int(left)) m")
     }
 
@@ -109,13 +110,5 @@ final class Navigator: NSObject, ObservableObject {
             self.voice.speak(AVSpeechUtterance(string: text))
         }
     }
-    private static func speech(_ text: String) async -> Data? {
-        let info = Bundle.main.infoDictionary ?? [:]
-        guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/speak") else { return nil }
-        var r = URLRequest(url: url, timeoutInterval: 2.5); r.httpMethod = "POST"
-        r.setValue("Bearer \(info["BrainToken"] as? String ?? "")", forHTTPHeaderField: "Authorization")
-        r.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text])
-        guard let (data, response) = try? await URLSession.shared.data(for: r), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
-    }
+    private static func speech(_ text: String) async -> Data? { await Brain.post("/speak", ["text": text], wait: 2.5) }
 }

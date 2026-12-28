@@ -11,8 +11,8 @@ final class NowPlaying: ObservableObject {
     private typealias Playing = @convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void
     private typealias Send = @convention(c) (Int, [String: Any]?) -> Bool
     private let lib = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)
-    private var timer: Timer?, link: Timer?, remote = false
-    private struct Phone: Decodable { let title: String?, artist: String?, state: String?, app: String? }
+    private var timer: Timer?, remote = false
+    struct Remote: Decodable { let title: String?, artist: String?, state: String?, app: String? }
 
     private func call<T>(_ name: String, _ type: T.Type) -> T? {
         guard let lib, let f = dlsym(lib, name) else { return nil }
@@ -25,20 +25,13 @@ final class NowPlaying: ObservableObject {
             NotificationCenter.default.addObserver(forName: .init("kMRMediaRemoteNowPlaying\(name)Notification"), object: nil, queue: .main) { [weak self] _ in self?.read() }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.read() }   // in case one is missed
-        link = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.ask("status") }
-        read(); ask("status")
+        read()
     }
-    private func ask(_ what: String) {
-        let info = Bundle.main.infoDictionary ?? [:]
-        guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/music") else { return }
-        var r = URLRequest(url: url, timeoutInterval: 6); r.httpMethod = "POST"; r.httpBody = try? JSONEncoder().encode(["do": what])
-        r.setValue("Bearer \(info["BrainToken"] as? String ?? "")", forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: r) { data, _, _ in
-            let now = data.flatMap { try? JSONDecoder().decode(Phone.self, from: $0) }
-            DispatchQueue.main.async { self.show(now) }
-        }.resume()
+    private func ask(_ what: String) {   // the change itself arrives through heard()
+        Task { @MainActor in _ = await Brain.post("/music", ["do": what], wait: 12) }
     }
-    private func show(_ now: Phone?) {
+    func heard(_ now: Remote?) { show(now) }
+    private func show(_ now: Remote?) {
         guard let now, let title = now.title, !title.isEmpty else {
             if remote { remote = false; self.title = ""; artist = ""; playing = false; read() }
             return
