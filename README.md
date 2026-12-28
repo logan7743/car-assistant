@@ -17,7 +17,7 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Turn-by-turn directions on the Car screen (spoken or muted) | Followed a simulated drive on the phone, in both layouts. **Not yet used in a moving car** |
 | Upright and sideways layouts | Checked on the phone with pictures of every screen (the pictures leave out the map itself) |
 | Seeing and controlling music on the main phone, any app, over Bluetooth | Play and pause work, even when no music app was open. The sound comes from the main phone, meant for the car's own Bluetooth |
-| Spotify by name (`connect-spotify.sh`) | Built, **untested** |
+| Spotify by name (`connect-spotify.sh`) | Goes straight to Spotify's own remote control instead of through Siri. Built, **untested with a real account**. Spotify has no documented way to start its AI DJ from outside; the code tries, and says so if it's refused |
 | Calls through the main phone, over Bluetooth | Calling by voice request and hanging up work, with a call screen that shows who and how long. During directions the call shrinks to a bar. **Answering an incoming call and the sound in a car are untested** |
 | Texts through the main phone, over Bluetooth | Listing, reading and sending work, once "Show Message Notifications" is on for this phone. A new text shows a banner within about 15 seconds and Claude offers to read it. Contacts are refused, so names are learned |
 | WeChat messages | A new message shows as an alert. Writing or calling through Siri is built, always asks first, and is **untested** |

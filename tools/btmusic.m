@@ -93,7 +93,11 @@ int main(int n, char **v) { @autoreleasepool {
             char b[256]; ssize_t got = read(0, b, sizeof b - 1); if (got <= 0) exit(0);   // whoever started this is gone
             b[got] = 0; for (NSString *l in [@(b) componentsSeparatedByString:@"\n"]) if (l.length) [m send:l];
         });
-        dispatch_resume(in); [loop run];
+        dispatch_resume(in);
+        // A reconnect can hang for good after the phone was away. Whoever started this starts it again, which always works.
+        __block int idle = 0;
+        [NSTimer scheduledTimerWithTimeInterval:15 repeats:YES block:^(NSTimer *t) { idle = m.subscribed >= 2 ? 0 : idle + 1; if (idle >= 4) exit(1); }];
+        [loop run];
     }
     for (int i = 0; i < 60 && !m.problem && !(m.subscribed >= 2 && m.accepts); i++) wait(0.2);
     if (!m.problem) wait(0.8);

@@ -2,11 +2,12 @@
 """Music on the main phone, from the command line. Claude uses this in the car.
 
 Any app, over Bluetooth:  music.py now | resume | pause | next | previous | volume_up | volume_down | history [days]
-Spotify, by name:         music.py song "title artist" | album "..." | artist "..." | playlist "..." | queue "title artist"
+Spotify, by name:         music.py any "whatever the driver said" (picks a playlist, artist, album or song) | dj (Spotify's AI DJ)
+                          music.py song "title artist" | album "..." | artist "..." | playlist "..." | queue "title artist"
                           music.py recent | top [short|medium|long] | playlists | devices
 Setup, on a computer:     music.py login
 """
-import base64, hashlib, http.server, json, os, secrets, sys, time, urllib.error, urllib.parse, urllib.request, webbrowser
+import base64, hashlib, http.server, json, os, re, secrets, sys, time, urllib.error, urllib.parse, urllib.request, webbrowser
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONF = dict(l.split("=", 1) for l in (ROOT / ".env").read_text().splitlines() if "=" in l and not l.startswith("#"))
 CLIENT = CONF.get("SPOTIFY_CLIENT_ID", "").strip()
 SAVED, HISTORY = ROOT / "spotify.json", ROOT / "work" / "listening.jsonl"
+DJ = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"
 RETURN_TO = "http://127.0.0.1:8793/callback"
 SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-recently-played "
           "user-top-read user-library-read playlist-read-private")
@@ -61,12 +63,19 @@ def api(method, path, body=None, **query):
         sys.exit(f"Spotify said no ({e.code}): {why.get('reason') or why.get('message') or 'unknown'}")
 
 
-def device():
+def device(wake=True):
     """The main phone, or whatever is already playing."""
     found = [d for d in api("GET", "/me/player/devices")["devices"] if d.get("id") and not d.get("is_restricted")]
     best = sorted(found, key=lambda d: (d["type"] != "Smartphone", not d["is_active"]))
+    if not best and wake:   # Spotify forgets a phone whose app has gone to sleep; pressing play over Bluetooth wakes the last music app
+        try:
+            bluetooth("play")
+            time.sleep(1.5)
+        except OSError:
+            pass
+        return device(wake=False)
     if not best:
-        sys.exit("Spotify isn't open on the main phone. Open it there once, then try again.")
+        sys.exit("Spotify is asleep on the main phone. Open it there once, then try again.")
     return best[0]
 
 
@@ -89,6 +98,41 @@ def play(kind, words):
     body = {"uris": [hit["uri"]]} if kind == "track" else {"context_uri": hit["uri"]}
     api("PUT", "/me/player/play", body, device_id=where["id"])
     print("Playing", name(hit), "on", where["name"])
+
+
+def start(body, label):
+    where = device()
+    api("PUT", "/me/player/play", body, device_id=where["id"])
+    print("Playing", label, "on", where["name"])
+
+
+def plain(text):
+    return re.sub(r"[^\w ]", "", re.sub(r"^(the|my|some) ", "", text.lower())).strip()
+
+
+def pick(words):
+    """What someone most likely means by "play X": their own playlist, an artist, an album they called an album, or a song."""
+    want = plain(words)
+    for p in api("GET", "/me/playlists", limit=50)["items"]:
+        if p and plain(p["name"]) and plain(p["name"]) in (want, re.sub(r" playlist$", "", want)):
+            return p
+    found = api("GET", "/search", q=re.sub(r"\b(album|playlist)\b", "", words).strip() or words, type="track,artist,album,playlist", limit=5)
+    first = {k: next((i for i in found.get(k + "s", {}).get("items", []) if i), None) for k in ("track", "artist", "album", "playlist")}
+    for kind in ("album", "playlist"):
+        if re.search(rf"\b{kind}\b", want) and first[kind]:
+            return first[kind]
+    if first["artist"] and plain(first["artist"]["name"]) == want:
+        return first["artist"]
+    return first["track"] or first["playlist"] or sys.exit(f"Nothing found for {words}")
+
+
+def dj():
+    """Spotify offers no documented way to start its AI DJ. Asking for its playlist may work; say so plainly when it doesn't."""
+    start({"context_uri": DJ}, "the DJ")
+    time.sleep(2.5)
+    now = api("GET", "/me/player") or {}
+    if not now.get("is_playing") or (now.get("context") or {}).get("uri") != DJ:
+        sys.exit("Spotify doesn't let other devices start its DJ. Tap DJ on the main phone; the controls here work after that.")
 
 
 def bluetooth(do):
@@ -144,6 +188,11 @@ def main(args):
         history(float(words or 7))
     elif do in ("song", "album", "artist", "playlist") and words:
         play("track" if do == "song" else do, words)
+    elif do == "any" and words:
+        hit = pick(words)
+        start({"uris": [hit["uri"]]} if ":track:" in hit["uri"] else {"context_uri": hit["uri"]}, name(hit))
+    elif do == "dj":
+        dj()
     elif do == "queue" and words:
         hit = find("track", words)
         api("POST", "/me/player/queue", uri=hit["uri"], device_id=device()["id"])

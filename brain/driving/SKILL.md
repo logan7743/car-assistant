@@ -48,8 +48,8 @@ You run on a jailbroken iPhone in the car, with a shell. The driver's main phone
 | "what's playing", "what song is this" | `python3 ../brain/music.py now` |
 | "pause", "next", "louder" | `python3 ../brain/music.py pause` (or resume, next, previous, volume_up, volume_down) |
 | "what have I listened to" | `python3 ../brain/music.py history` |
-| "play Drake", "put on some jazz" | `python3 ../brain/phone.py siri "Play Drake on Spotify"` |
-| "play my DJ" | `python3 ../brain/phone.py siri "Play my DJ on Spotify"` |
+| "play Drake", "put on some jazz" | `python3 ../brain/music.py any "Drake"`; if Spotify isn't connected yet, `python3 ../brain/phone.py siri "Play Drake on Spotify"` |
+| "play my DJ" | `python3 ../brain/music.py dj`. Never ask Siri for it: Siri plays a song with "DJ" in its name |
 | "find lofi on YouTube" | `python3 ../brain/phone.py siri "Search lofi on YouTube"` |
 | "play my book" | `python3 ../brain/phone.py siri "Play my book in Audible"` |
 | "text Sam I'm late" | `python3 ../brain/phone.py draft-text NUMBER "I'm late"`, then ask "Send it?" |

@@ -89,3 +89,5 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 
 ## When you finish a session
 Update the state table in `README.md` with what was really tested, and add new lessons here. Leave out names, addresses, device identifiers, network details and anything from `.env`.
+- Siri takes "play my DJ" for a song title and plays the wrong thing. Use an app's own remote control where it has one, and keep Siri for the rest.
+- A long-running Bluetooth helper can miss the phone coming back. Let it quit when it has had no connection for a minute, and let its parent start it again.

@@ -13,6 +13,7 @@ import queue
 import re
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -208,6 +209,25 @@ def for_siri(words):
     if hit and len(hit[2].split()) < 9 and not re.search(r"\b(podcasts?|audio ?books?|game|video|quiz|trivia|radio|news|something|anything|that|it|this|music|again|back|next|previous|last|message|voicemail|and (call|text|send|tell|navigate|take))\b", hit[2], re.I):
         return f"{'Shuffle' if hit[1].lower() == 'shuffle' else 'Play'} {hit[2]} on Spotify"
     return None
+
+
+def spotify(wish):
+    """Play it straight through Spotify's own remote control, when the account is connected. None means: ask Siri instead."""
+    hit = re.fullmatch(r"(?:Play|Shuffle) (.+) on spotify", wish, re.I)
+    if not hit:
+        return None
+    if not (env_file.parent / "spotify.json").exists():   # Siri takes "my DJ" for the name of a song
+        return {"problem": "Siri can't start Spotify's DJ. Tap DJ on your phone, and I can control it from there"} if hit[1] == "my DJ" else None
+    ask = ["dj"] if hit[1] == "my DJ" else ["any", hit[1]]
+    try:
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("music.py")), *ask], capture_output=True, text=True, timeout=25)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"problem": "Spotify didn't answer"}
+    print("spotify:", (done.stdout or done.stderr).strip()[-160:], flush=True)
+    if done.returncode == 0:
+        return {"now": {"state": "playing"}}
+    why = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else ""
+    return {"problem": why.rstrip(".")} if why.startswith(("Spotify", "Nothing")) else {"problem": "Spotify didn't answer"}
 
 
 def quick(words):
@@ -674,12 +694,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self.wfile.write(json.dumps({"t": "status", "v": "Asking your phone"}).encode() + b"\n")
                 self.wfile.flush()
-                got = phone.siri(wish)
-                phone.did = f"asked Siri on the main phone: {wish}"
+                direct = spotify(wish)
+                got = direct or phone.siri(wish)
+                phone.did = f"{'started on Spotify' if direct else 'asked Siri on the main phone'}: {wish}"
                 now, answer = got.get("now") or {}, ""
                 if got.get("problem"):
                     answer = got["problem"][0].upper() + got["problem"][1:] + "."
-                elif wish.startswith(("Play", "Shuffle")) and now.get("state") != "playing":
+                elif not direct and wish.startswith(("Play", "Shuffle")) and now.get("state") != "playing":
                     answer = "Your phone didn't start it. Check that it's unlocked and close by."
                 for event in ([spoken(answer)] if answer else []) + [{"t": "done", "v": "siri"}]:
                     self.wfile.write(json.dumps(event).encode() + b"\n")
