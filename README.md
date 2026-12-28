@@ -16,6 +16,9 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Finding nearby places | Works |
 | Turn-by-turn directions on the Car screen (spoken or muted) | Follows a simulated route correctly on a Mac. **Not yet confirmed on the phone or in a car** |
 | Upright and sideways layouts | Built, **not checked on the phone yet** |
+| Seeing and controlling music on the main phone, any app, over Bluetooth | Link, app name and volume work. Play, pause and skip are **untested** |
+| Spotify by name (`connect-spotify.sh`) | Built, **untested** |
+| Placing calls through the main phone | One test call connected. Not built into the assistant yet |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
 | Opening Maps with directions | Built, not confirmed on the phone |

@@ -9,3 +9,5 @@ __pycache__/
 cli.js
 cli.orig.js
 NodeMobile
+spotify.json
+.env.new
