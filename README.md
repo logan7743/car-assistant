@@ -128,7 +128,7 @@ btnet keeps the Bluetooth internet link up while the phone is charging and has n
 ## Use it as a skill
 
 ```bash
-git clone https://github.com/logan7743/car-assistant ~/.claude/skills/car-assistant
+git clone https://github.com/logan-7743/car-assistant ~/.claude/skills/car-assistant
 ```
 
 Then ask Claude Code something like "set up my old iPhone as a car assistant".
