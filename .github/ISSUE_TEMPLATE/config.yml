@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How it works and why
+    url: https://github.com/logan-7743/car-assistant/blob/main/SKILL.md
+    about: The method and the lessons, including what failed. Many "why not X?" answers are here.

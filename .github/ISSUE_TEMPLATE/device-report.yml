@@ -1,0 +1,44 @@
+name: Device report
+description: You tried it on another phone or iOS version. Tell us what worked.
+labels: ["device report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only one iPhone X has run this so far, so every report on other hardware helps, including "nothing worked".
+        Leave out serial numbers, UDIDs, Bluetooth addresses and anything from `.env`.
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model
+      placeholder: "iPhone 8"
+    validations:
+      required: true
+  - type: input
+    id: ios
+    attributes:
+      label: iOS version and jailbreak
+      placeholder: "iOS 16.7.x, palera1n rootless"
+    validations:
+      required: true
+  - type: checkboxes
+    id: parts
+    attributes:
+      label: What worked
+      options:
+        - label: Claude Code starts on the phone (`phone-claude/`)
+        - label: Brain answers (`brain/try.py` on the phone)
+        - label: Car app installs and opens
+        - label: '"Hey Claude" with the on-device speech model'
+        - label: Bluetooth internet reconnects by itself
+        - label: Calls or texts through the main phone
+        - label: Spotify / Audible / YouTube behind the dashboard
+  - type: textarea
+    id: notes
+    attributes:
+      label: What broke, and anything you changed to make it work
+  - type: input
+    id: setup
+    attributes:
+      label: Did setup-phone.sh run from start to finish?
+      placeholder: "yes / no, stopped at ..."

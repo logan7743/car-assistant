@@ -1,0 +1,21 @@
+name: Idea
+description: Something it should do, or a better way to do something it already does.
+labels: ["idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What should happen, from the driver's seat.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: When would you use it? Is it something a stock iPhone or CarPlay can't do?
+  - type: textarea
+    id: how
+    attributes:
+      label: How it might work (optional)
+      description: An API, a tool in `tools/`, a change to `brain/brain.py`, a link to someone who did it.

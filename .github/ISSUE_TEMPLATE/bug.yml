@@ -1,0 +1,43 @@
+name: Something broke
+description: It misheard, crashed, stayed silent, or did the wrong thing.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying it. This is an R&D project on one iPhone X, so stories of what broke are useful even without a fix.
+        **Before you paste logs:** remove names, phone numbers, addresses, places near you, and anything from `.env` (tokens, keys, passwords).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you said or did, what you expected, and what it did instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where were you running it?
+      options:
+        - On the phone
+        - On a computer (brain/try.py)
+        - Setup or build scripts
+        - Claude Code plugin / skill
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone, iOS version and jailbreak
+      placeholder: "iPhone X, iOS 16.7.x, palera1n rootless"
+  - type: input
+    id: cc
+    attributes:
+      label: Claude Code version
+      placeholder: "claude --version"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines (optional, scrubbed)
+      description: "`~/brain.log`, `~/btnet.log` or the output of the script. Only the few lines around the problem."
+      render: text
