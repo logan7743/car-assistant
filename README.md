@@ -1,6 +1,9 @@
-# car-assistant
-
-**Claude Code running on an old iPhone, controlling the whole phone, not a sandbox.** It lives on a jailbroken iPhone X with a real shell, takes calls and texts through your main phone over Bluetooth, starts Spotify, Audible and YouTube, and answers by voice. My car has no CarPlay, so I made it the car's computer.
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
+    <img src="docs/hero-light.png" width="100%" alt="car-assistant: Claude Code on an old iPhone, controlling the whole phone. A hand holds the jailbroken iPhone X showing its dashboard with a cartoon car and a song playing.">
+  </picture>
+</h1>
 
 <p align="center">
   <img src="docs/demo-drive.gif" width="640" alt="Split screen: on the left the driver at night; on the right the old iPhone's screen. He asks it to play his DJ on Spotify, the screen shows 'Starting Spotify', then Spotify's DJ says 'Welcome back, how you doing?' and the iPhone answers it: 'I'm doing great, thanks for asking, and welcome back to the passenger seat.'">
@@ -8,8 +11,11 @@
   <sub>Second drive of the day, with the two cuts marked. It started Spotify's DJ on the phone, then answered the DJ's "How you doing?" as if I'd asked. First real drive was Dec 30, and it was rough.</sub>
 </p>
 
+**Claude Code running on an old iPhone, controlling the whole phone, not a sandbox.** It lives on a jailbroken iPhone X with a real shell, handles calls and texts through your main phone over Bluetooth, starts Spotify, Audible and YouTube, and answers by voice. My car has no CarPlay, so I made it the car's computer.
+
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#install-as-a-claude-code-plugin">Install as a Claude Code plugin</a> ·
   <a href="#what-works-and-what-doesnt">What works and what doesn't</a> ·
   <a href="#how-this-differs">How this differs</a>
@@ -182,7 +188,42 @@ The token from `login.sh` lets whoever holds it use your Claude subscription, an
 
 The project also uses an older Claude Code, 2.1.112, with a small local change so it can run on iOS. That is unofficial and unsupported, and could stop working at any time.
 
-## How it fits together
+## How it works
+
+```mermaid
+flowchart LR
+    you(["You: 'Hey Claude, ...'"])
+    reply(["Spoken reply"])
+    subgraph X["Spare iPhone X, jailbroken"]
+        direction TB
+        ears["Hears 'Hey Claude'<br/>small speech model, on the phone"]
+        cc["<b>Claude Code</b><br/>on the phone itself<br/>shell over the whole phone"]
+        speak["Speaks the answer"]
+        apps["This phone's apps<br/>Spotify · Audible · YouTube<br/>+ its own dashboard"]
+        ok{"Text or call?<br/>read back, wait for 'yes'"}
+    end
+    main["Main iPhone, over Bluetooth<br/>calls · texts · contacts · notifications"]
+    net["Internet via the main phone<br/>hotspot, or Bluetooth"]
+    car["Car controls<br/>never touched"]
+
+    you --> ears --> cc
+    cc --> speak --> reply
+    cc --> apps
+    cc -- draft --> ok -- "yes" --> main
+    main -. "new texts, contacts" .-> cc
+    cc <-- "Claude, web search" --> net
+
+    classDef core stroke:#c2410c,stroke-width:3px
+    classDef gate stroke:#d97706,stroke-width:3px
+    classDef off stroke:#b42318,stroke-dasharray:6 4,color:#b42318
+    class cc core
+    class ok gate
+    class car off
+```
+
+Claude Code runs on the phone itself, signed in with your subscription, with web search and one small tool of its own: a bash shell as the phone's normal user. Through it, Claude starts and controls the phone's own apps and talks to the main iPhone over Bluetooth. Anything that reaches another person (a text, a call) is only a draft until you answer yes. A typical phone agent lives sandboxed inside one app; this one has the whole phone, at the price of a jailbreak. It never touches the car's controls. A PNG of this diagram is at [docs/architecture.png](docs/architecture.png).
+
+The pieces in more detail:
 
 ```
 Car app (Swift) -- question --> brain.py -- text --> Claude Code on Node for iOS --> Anthropic
