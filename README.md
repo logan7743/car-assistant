@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.png">
-    <img src="docs/hero-light.png" width="100%" alt="car-assistant: Claude Code on an old iPhone, controlling the whole phone. A hand holds the jailbroken iPhone X showing its dashboard with a cartoon car and a song playing.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/hero-dark.gif">
+    <img src="docs/hero-light.gif" width="100%" alt="car-assistant: Claude Code on an old iPhone, controlling the whole phone. The old iPhone's own dashboard, recorded on a real drive: asked to play the DJ on Spotify, it says 'Starting Spotify', answers the DJ's 'Welcome back, how you doing?', then shows its cartoon buddy with the song playing.">
   </picture>
 </h1>
 
