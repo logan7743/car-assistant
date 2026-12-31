@@ -359,9 +359,7 @@ def spoken(text):
 ACTION = re.compile(r"\[\[\s*(navigate|home|end|mute|unmute|ignore)\b:?\s*(.*?)\s*\]\]\s*", re.I | re.S)
 CHECKING = "Let me check."
 SLOW_WAIT = "The connection's slow out here, but I'm still on it."
-WAITING = ("Still digging. I'll tell you when I have it.", "This one's taking a bit. I haven't forgotten you.")
 PATIENCE = 50   # seconds; after that it is kinder to say so than to stay silent
-LATE = "Sorry, I couldn't get that one in time. Try me again in a minute."
 LOST = "Sorry, I couldn't find that on the map."
 SENTENCE = re.compile(r"(.{24,}?(?<!\b[ap]\.m\.)(?<!\b(?:Mr|Ms|Dr|St|vs|No)\.)(?<!\bMrs\.)(?<!\b[A-Z]\.)(?<=[.!?])[\"')]*)\s+", re.S)
 
@@ -536,6 +534,9 @@ def on_this_phone(wish):
     print("here:", (done.stdout or done.stderr).strip()[-160:], flush=True)
     if done.returncode == 0:
         music.on_here = True
+        title = re.search(r"Playing (.+)", done.stdout)
+        if book and title:
+            threading.Thread(target=banter.write, args=(re.sub(r", \d+: .*|, Chapter .*", "", title[1]).strip(),), daemon=True).start()
         board.bump()
         return {"now": {"state": "playing"}}
     return {"problem": (done.stderr.strip().splitlines() or ["it didn't start"])[-1].rstrip(".")}
@@ -587,7 +588,83 @@ def working(line):
 
 
 def lines_for(topic):
-    return [working(line) for line in HUMOR.get(settings.now["humor"], {}).get("say", {}).get(topic) or LINES[topic]["say"]]
+    lines = HUMOR.get(settings.now["humor"], {}).get("say", {}).get(topic) or LINES[topic]["say"]
+    return lines if "plain" in LINES[topic] else [working(line) for line in lines]   # "plain" marks lines that need no "looking it up"
+
+
+def aside(topic, about="", wish=""):
+    """What goes with something the car does itself, such as starting a book: in the chosen humor, or plainly when jokes are off or it is serious."""
+    if not settings.now["quips"] or LINES_SERIOUS.search(about):
+        return spoken(LINES[topic]["plain"])
+    own = banter.lines(wish) if topic == "start_book" else []
+    return fresh_line(own) if own else line_about("", topic)
+
+
+class Mouth:
+    """Whether the car is still saying something, so that a book or song starts after the sentence and not under it. The app reports when it
+    has finished; the length of the recording is only the fallback for a report that never comes."""
+    def __init__(self):
+        self.done, self.until = threading.Event(), 0.0
+        self.done.set()
+
+    def says(self, event):
+        if PHONE_CLAUDE and event["t"] in ("say", "wait", "start"):
+            sound = event.get("audio")
+            self.until = max(self.until, time.time()) + (len(sound) * 0.75 / 6000 if sound else len(event["v"]) * 0.08) + 2.8   # 6000 bytes of this MP3 last a second
+            self.done.clear()
+
+    def quiet(self):
+        self.until = 0.0
+        self.done.set()
+
+    def wait(self):
+        while not self.done.is_set() and time.time() < self.until:
+            self.done.wait(0.2)
+
+
+mouth = Mouth()
+
+
+class Banter:
+    """Jokes about the very book they are on. Written after it starts, for the next time, because a joke that has to be thought up first holds up the book."""
+    ASK = ("(This is not the driver. The car needs lines for later, so the rules about a dash and about one line don't apply now.) The driver is in the middle of the audiobook \"{}\". "
+           "Write 6 different lines, one per line without numbers, to say right before it carries on playing. At most 12 words each. Tease the driver for listening to exactly this book: "
+           "its world, its famous characters, its reputation, what it says about them. For Dune: \"Sand, worms and daddy issues. Let's go.\" For Atomic Habits: \"Day one of fixing your life. Again.\" "
+           "Short, blunt, a real punchline, in the full strength of the humor you were given. No numbers, no made-up facts, nothing about what happens later in the story, no names for the driver, and nothing that assumes they are a man or a woman.")
+
+    def __init__(self):
+        self.file = env_file.parent / "work" / "book-lines.json"
+
+    def lines(self, wish):
+        try:
+            kept = json.loads(self.file.read_text())
+        except (OSError, ValueError):
+            return []
+        named = re.sub(r"^Play | (on|in) audible$", "", wish, flags=re.I).lower()
+        same = named == "my book" or named in kept["book"].lower()
+        return kept["lines"] if same and kept["humor"] == settings.now["humor"] else []
+
+    def write(self, book, again=True):
+        humor = settings.now["humor"]
+        if not settings.now["quips"] or not quipper.lock.acquire(timeout=20):
+            return
+        try:
+            text = "".join(chunk for kind, chunk in quipper.ask(self.ASK.format(book)) if kind == "text")
+        except (RuntimeError, Replaced, OSError, ValueError) as error:
+            return print("banter error:", type(error).__name__, flush=True)
+        finally:
+            quipper.lock.release()
+        lines = [re.sub(r"^[\W\d]+", "", line).strip().strip('"') for line in text.splitlines()]
+        lines = [line for line in lines if 2 < len(line.split()) < 17 and "[[" not in line]
+        if len(lines) > 2:
+            self.file.write_text(json.dumps({"book": book, "humor": humor, "lines": lines}, ensure_ascii=False))
+            print(len(lines), "book jokes ready", flush=True)
+            make_voices()
+        elif again:   # now and then it answers with only a dash
+            self.write(book, False)
+
+
+banter = Banter()
 
 
 told = []   # lines used lately, so the same joke doesn't come back
@@ -596,11 +673,14 @@ told = []   # lines used lately, so the same joke doesn't come back
 def line_about(words, topic=None):
     """A friendly line for a common topic, with its voice already on the phone, so it plays at once. None when no topic fits."""
     topic = topic or next((k for k, v in LINES.items() if v["when"] and re.search(rf"\b(?:{v['when']})(?:s|es|'s|ing|y)?\b", words, re.I)), None)
-    if topic != "serious" and (topic or not words) and link.joke():
+    if topic != "serious" and "plain" not in LINES.get(topic, {}) and (topic or not words) and link.joke():
         topic = "slow"
     if not topic:
         return None
-    ready = lines_for(topic)
+    return fresh_line(lines_for(topic))
+
+
+def fresh_line(ready):
     fresh = [s for s in ready if s not in told] or ready
     line = random.choice(fresh)
     told.append(line)
@@ -983,6 +1063,12 @@ class Music:
             return {}
         if what == "stop-starting":
             return self.stop_starting()
+        if what == "quiet":
+            mouth.quiet()
+            return {}
+        if what == "hold":
+            mouth.wait()
+            return {}
         if what in ("hush", "unhush"):
             return self.hush(what == "hush")
         if what == "status":
@@ -1429,6 +1515,13 @@ class Handler(BaseHTTPRequestHandler):
                 label = "Starting Spotify" if direct_first else f"Starting {'YouTube' if 'youtube' in wish.lower() else 'your book'}" if here_first else "Asking your phone"
                 self.wfile.write(json.dumps({"t": "status", "v": label}).encode() + b"\n")
                 self.wfile.flush()
+                if here_first or direct_first:   # starting takes a while, and silence made the driver ask again, which stopped the first try
+                    kind = "start_dj" if "my DJ" in wish else "start_song" if direct_first else "start_book" if here_first[1].lower() == "audible" else "start_video"
+                    line = aside(kind, wish=wish)
+                    line["t"] = "start"
+                    mouth.says(line)
+                    self.wfile.write(json.dumps(line).encode() + b"\n")
+                    self.wfile.flush()
                 print("asked:", wish[:120], flush=True)   # which words reached the music apps, for when the wrong thing plays
                 direct = on_this_phone(wish) or spotify(wish)
                 unsure = (direct or {}).get("unsure")   # no good match there: Claude picks the app, or asks
@@ -1486,9 +1579,11 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 claude.lock.release()
 
+        command = re.search(r"\b(call|text|message|send|tell|navigate|directions|take me|remind|stop|cancel|thanks?|thank you)\b", str(body["text"]), re.I)
+
         def first_line():
             words = str(body["text"])[:300]
-            if re.search(r"\b(call|text|message|send|tell|navigate|directions|take me|remind|stop|cancel|thanks?|thank you)\b", words, re.I) and not re.search(LINES["serious"]["when"], words, re.I):
+            if command and not re.search(LINES["serious"]["when"], words, re.I):
                 return
             line = line_about(words) or quip(words)
             if line:
@@ -1509,13 +1604,13 @@ class Handler(BaseHTTPRequestHandler):
                     if time.time() - began > PATIENCE:
                         print(f"  gave up after {time.time() - began:.0f}s", flush=True)
                         claude.interrupt()
-                        for event in (spoken(LATE), {"t": "done", "v": "late"}):
+                        for event in (aside("late", str(body["text"])), {"t": "done", "v": "late"}):
                             self.wfile.write(json.dumps(event).encode() + b"\n")
                         return
                     if not (waits or quipped):
-                        event = {**line_about("", "anything"), "t": "wait"}
+                        event = {**(spoken(CHECKING) if command or not settings.now["quips"] or LINES_SERIOUS.search(str(body["text"])) else line_about("", "anything")), "t": "wait"}   # "that's a shower thought" is no reply to "take me to Walmart"
                     elif not updated:
-                        updated, event = True, {**spoken(SLOW_WAIT if link.slow() else random.choice(WAITING)), "t": "wait"}
+                        updated, event = True, {**(spoken(SLOW_WAIT) if link.slow() else aside("waiting", str(body["text"]))), "t": "wait"}
                     else:
                         continue
                     waits += 1
@@ -1529,6 +1624,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if phone.dialed and event["t"] in ("say", "wait"):   # the call screen says it; words now would talk over the call or come after it
                     event = {"t": "calling", "v": ""}
+                mouth.says(event)
                 self.wfile.write(json.dumps(event).encode() + b"\n")
                 self.wfile.flush()
                 if event["t"] == "say" and not first:
@@ -1556,7 +1652,7 @@ def make_voices():
     chosen = lambda: tuple(settings.now[k] for k in ("voice", "pace", "humor"))
     mine, made = chosen(), 0
     SAVED.mkdir(exist_ok=True)
-    for text in [CHECKING, *WAITING, SLOW_WAIT, LATE, LOST, OFFLINE, NO_PHONE, "Starting directions.", *(s for topic in LINES for s in lines_for(topic))]:
+    for text in [CHECKING, *(v["plain"] for v in LINES.values() if "plain" in v), *banter.lines("Play my book"), "Directions are off.", SLOW_WAIT, LOST, OFFLINE, NO_PHONE, "Starting directions.", *(s for topic in LINES for s in lines_for(topic))]:
         if saved(text).exists():
             continue
         while PHONE_CLAUDE and claude.lock.locked():

@@ -45,6 +45,15 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 **Listening**
 - An iPhone app can't start the microphone while another app is on screen. Start it once and leave it on, swapping only the recognition request; otherwise "Hey Claude" goes deaf behind Maps.
 - Only listen without the wake word right after Claude asks something, and then accept only short replies. An open microphone after every answer makes it respond to passengers. As a second filter, let the model reply `[[ignore]]` to words that weren't meant for it.
+- A silence rule always cuts someone off sooner or later. Keep the microphone running after sending, and when speech continues within about 5 seconds, take the question back and send both halves as one. Hold any "let me check" line for 0.7 s so it doesn't land on top of them.
+- While music, a podcast or a DJ is starting, don't let ordinary words interrupt. The first voice out of the speakers is the host, and the assistant ends up chatting with it. The wake word still works.
+- Acknowledge slow starts out loud ("Starting your book."). After a silence people ask again, and the second request cancels the first.
+- Personality leaks out wherever code skips the model. Direct commands ("play my book") are fast because the model isn't asked, so they sounded like a machine. Give each one a pool of lines per humor level, with the voice made in advance.
+- For jokes about one particular thing, write them after it was used, for the next time. Once an audiobook starts, the model writes six lines about that title in the background, so the next start is both instant and specific. Give it the title only: with the chapter it made things up and risked spoilers.
+- Never time a play button against speech by guessing. The app reports when it has finished talking, and whatever starts sound asks for permission right before pressing play. Opening the app and searching happen during the joke, so little time is lost.
+- Avoid `shell=True` on a rootless jailbreak: there is no `/bin/sh`, so a check that ran only when Spotify had been idle failed every time.
+- Lines that fill a wait go stale: drop the unplayed ones when the answer arrives. Keep jokes out of commands; "take me to Walmart" gets "Let me check."
+- Handle "stop the navigation" on the device without the wake word, but only while a route is running. Check that your own confirmation doesn't contain a stop word: "Directions stopped" was heard as "stop" and cut itself off.
 - Wait about 1.6 seconds of silence before sending, and longer when the sentence ends on a word like "the" or "near". At 1.1 seconds people got cut off and had to repeat themselves.
 - After a restart iOS can forget a jailbreak app exists ("FBSApplicationLibrary returned nil"), so opening it fails with nothing on screen. Run `uicache -p` on its folder and try again; `tools/openapp.m` does this.
 - Home-screen icons can be hidden by listing them under `ignored` in SpringBoard's `IconState.plist`, which is read only when the home screen starts.

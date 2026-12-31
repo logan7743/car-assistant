@@ -39,6 +39,8 @@ final class Ears {
     }
     /// The wake word was heard: keep the whole sentence from here on.
     func arm() { ask.async { self.armed = true; self.keep(2.2) } }   // what came before was a song or other talk, not the request
+    /// The driver went on talking after a pause: keep every word from here, including those already heard.
+    func carryOn() { ask.async { self.armed = true } }
     /// "Hey Claude" has done its job and nothing followed yet, so it needn't be part of what comes next.
     func forget() { ask.async { if !self.speaking { self.keep(0.5) } } }
     func stop() { ask.async { self.words = nil; self.sound = [] } }
@@ -128,6 +130,7 @@ final class Ears {   // the engine isn't built in: Apple's recogniser is used
     init?(folder: String) { return nil }
     func begin(armed: Bool, _ words: @escaping (String, Bool) -> Void) {}
     func arm() {}
+    func carryOn() {}
     func forget() {}
     func stop() {}
     func clip(_ done: @escaping (Data?) -> Void) { done(nil) }

@@ -95,7 +95,7 @@ def here():
         return hit
     quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     seen = {d["id"] for d in before}
-    running = subprocess.run("ps ax | grep -q '[S]potify.app/Spotify'", shell=True).returncode == 0
+    running = "/Spotify.app/Spotify" in subprocess.run(["ps", "-ax", "-o", "args"], capture_output=True, text=True).stdout   # no shell: this phone has none at /bin/sh
     for fresh in ((True,) if running and known else (False, True)):
         if fresh:   # it runs but Spotify's servers have lost it, for example after the internet moved from Wi-Fi to Bluetooth: start it again
             subprocess.run(["killall", "Spotify"], **quiet)
@@ -122,6 +122,15 @@ def only_here():
         bluetooth("only-here")
     except (OSError, ValueError):
         pass
+
+
+def let_it_finish():
+    """Called right before anything starts to sound: Claude may still be in the middle of a sentence. Everything slow is done before this."""
+    if os.path.exists(TOOLS + "media"):
+        try:
+            bluetooth("hold")
+        except (OSError, ValueError):
+            pass
 
 
 def stoppable():
@@ -181,12 +190,14 @@ def play(kind, words):
     else:
         hit = find(kind, words)
     where = device()
+    let_it_finish()
     api("PUT", "/me/player/play", what(hit), device_id=where["id"])
     print("Playing", name(hit), "on", where["name"])
 
 
 def start(body, label):
     where = device()
+    let_it_finish()
     api("PUT", "/me/player/play", body, device_id=where["id"])
     print("Playing", label, "on", where["name"])
 
@@ -290,6 +301,7 @@ def last_book():
     """Carry on with whatever Audible had loaded. Its small player at the bottom shows "2h 8m left" with a play button beside it."""
     now = playing_here()
     if AUDIBLE in now.get("app", "") and now.get("title"):
+        let_it_finish()
         tool("media", "play")
         return wait_for_book(6)
     # Hidden first: start it behind the dashboard, let it run there, and send the play key straight to it.
@@ -299,6 +311,7 @@ def last_book():
     subprocess.Popen([TOOLS + "awake", AUDIBLE, "900"], start_new_session=True, **quiet)
     for _ in range(3):
         time.sleep(2)
+        let_it_finish()
         tool("media", "wake", AUDIBLE)
         now = wait_for_book(2.5)
         if now:
@@ -363,6 +376,7 @@ def book(words):
                 continue
             button = next(((x, y) for x, y, t in seen if re.sub(r"[^a-z]", "", t.lower()) == "play"), None)
             if button:
+                let_it_finish()
                 tool("tap", str(button[0]), str(button[1]))
             now = wait_for_book()
             if now:
@@ -456,6 +470,7 @@ def youtube(words):
 def show(video, title, length):
     only_here()
     ad = False
+    let_it_finish()   # the video plays as soon as it opens
     try:
         tool("openapp", YOUTUBE, "https://www.youtube.com/watch?v=" + video)
         clear = idle = 0
@@ -492,7 +507,7 @@ def show(video, title, length):
         tool("openapp", CAR)
     time.sleep(2.5)
     if not playing_here().get("playing"):
-        sys.exit(f"{title} stopped when the dashboard came back. YouTube only keeps playing behind another app for videos that aren't music, so play a song on Spotify instead.")
+        sys.exit("YouTube won't keep a music video playing behind the dashboard. I can play the song on Spotify instead.")
     # iOS puts the window in whichever top corner it was last left. Draw it over to the left one; slowly, or it flies off the edge.
     time.sleep(1)
     (_, left), (_, right) = WINDOW[turned()]
@@ -585,6 +600,7 @@ def main(args):
         else:
             e, where = found[0], device()
             at = (e.get("resume_point") or {})
+            let_it_finish()
             api("PUT", "/me/player/play", {"uris": [e["uri"]], "position_ms": 0 if at.get("fully_played") else at.get("resume_position_ms", 0)}, device_id=where["id"])
             print(f"Playing {show['name']}: {e['name']} ({e['release_date']}, {heard(e)}) on {where['name']}")
     elif do == "link" and words.startswith("spotify:"):

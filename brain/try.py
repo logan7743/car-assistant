@@ -27,7 +27,7 @@ def ask(q):
     began = time.time()
     for line in post("/ask", {"text": q, "nearby": near if "gas" in q else "", "location": os.environ.get("AT", ""), "area": os.environ.get("AREA", "")}):
         e = json.loads(line)
-        if e["t"] != "done": print(f"  {time.time() - began:4.1f}s  {e['v'] if e['t'] in ('say', 'wait') else e['t'] + ': ' + e['v']}", flush=True)
+        if e["t"] != "done": print(f"  {time.time() - began:4.1f}s  {e['v'] if e['t'] in ('say', 'wait', 'start') else e['t'] + ': ' + e['v']}", flush=True)
         say(e.get("audio"))
 
 try:
