@@ -1,0 +1,15 @@
+{
+  "name": "logan-7743",
+  "description": "Logan's Claude Code plugins. Right now: car-assistant, Claude Code running on and controlling an old jailbroken iPhone.",
+  "owner": {
+    "name": "Logan",
+    "url": "https://github.com/logan-7743"
+  },
+  "plugins": [
+    {
+      "name": "car-assistant",
+      "source": "./",
+      "description": "Claude Code running on an old jailbroken iPhone, controlling the phone itself. Built as a car computer."
+    }
+  ]
+}

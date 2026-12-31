@@ -1,0 +1,11 @@
+{
+  "name": "car-assistant",
+  "displayName": "Car assistant on an old iPhone",
+  "version": "0.1.0",
+  "description": "Run Claude Code on a spare jailbroken iPhone and let it control the phone itself: calls and texts through your main phone over Bluetooth, Spotify, voice. Built as a car computer.",
+  "author": { "name": "Logan", "url": "https://github.com/logan-7743" },
+  "homepage": "https://github.com/logan-7743/car-assistant",
+  "repository": "https://github.com/logan-7743/car-assistant",
+  "license": "MIT",
+  "keywords": ["iphone", "jailbreak", "palera1n", "voice-assistant", "car", "bluetooth", "ios"]
+}

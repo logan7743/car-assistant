@@ -1,6 +1,6 @@
-# Car assistant on an old iPhone
+# car-assistant
 
-Turns a spare, jailbroken iPhone X into a dashboard computer: a CarPlay-style screen, spoken answers from Claude, and maps. [Claude Code](https://claude.com/claude-code) runs **on the phone itself**, on your own Claude subscription. The phone gets its internet from your everyday phone over Bluetooth, so there is no server and no Raspberry Pi in the car.
+**Claude Code running on an old iPhone, controlling the whole phone, not a sandbox.** It lives on a jailbroken iPhone X with a real shell, takes calls and texts through your main phone over Bluetooth, starts Spotify, Audible and YouTube, and answers by voice. My car has no CarPlay, so I made it the car's computer.
 
 <p align="center">
   <img src="docs/demo.gif" width="480" alt="A hand holds a jailbroken iPhone X. After 'Hey Claude, play Homecoming' the screen shows 'I'm listening', the transcribed request and 'Starting Spotify', then a cartoon car with the song playing.">
@@ -8,7 +8,55 @@ Turns a spare, jailbroken iPhone X into a dashboard computer: a CarPlay-style sc
   <sub>Desk test, real time, no cuts. It heard "Connie West" for Kanye West, so you get a different "Homecoming". First real drive was Dec 30, and it was rough.</sub>
 </p>
 
-**This is an R&D project, not a product.** It works on one iPhone X, in one car. Try it, take it apart, borrow the pieces you like. There is no promise of support, updates or compatibility with other phones, and it will sometimes mishear you or cut you off. Issues and pull requests are welcome, and so are stories of what broke. If you only want the method and the lessons, read [SKILL.md](SKILL.md); it also works as a Claude Code skill.
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#install-as-a-claude-code-plugin">Install as a Claude Code plugin</a> ·
+  <a href="#what-works-and-what-doesnt">What works and what doesn't</a> ·
+  <a href="#how-this-differs">How this differs</a>
+</p>
+
+## What it does, in 30 seconds
+
+- **Claude Code runs on the phone itself**, signed in with your own Claude subscription. No server, no Raspberry Pi, no SIM.
+- **It has a shell over the whole device**, as the phone's normal user: it opens apps, plays music and audiobooks behind its own dashboard, and keeps its own services running.
+- **The old phone acts as the car for your main iPhone** over Bluetooth: calls, texts, contacts and notifications, with no app on the main phone.
+- **"Hey Claude" is heard on the phone.** A small speech model decodes 3 seconds of audio in about 0.25 s on a 2017 iPhone.
+- **It gets its internet from your main phone,** by hotspot or over Bluetooth, and brings the Bluetooth link back by itself.
+- **It can't send a text on its own say-so.** A draft goes out only after you speak again and say yes.
+
+## Quickstart
+
+**1. Try it on a computer, no phone needed.** You type the questions and get the same Claude, jokes and quick answers. You need Python 3.9 or newer and [Claude Code](https://claude.com/claude-code), signed in.
+
+```bash
+git clone https://github.com/logan-7743/car-assistant && cd car-assistant
+printf 'BRAIN_TOKEN=%s\nBRAIN_HOST=127.0.0.1\n' "$(openssl rand -hex 24)" > .env
+python3 brain/brain.py          # leave this running
+python3 brain/try.py            # in a second terminal
+python3 brain/try.py --humor r "what's in the news"     # pg, pg13 or r, which swears
+```
+
+Add `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` to `.env` to hear it out loud. Music, calls, texts and the dashboard need the phone.
+
+**2. Hand the method to your own Claude.** Inside Claude Code (v2.1.275 or later):
+
+```
+/plugin install car-assistant --marketplace logan-7743/car-assistant
+```
+
+Then plug in a spare iPhone and ask "set up my old iPhone as a car assistant". More install options are [below](#install-as-a-claude-code-plugin).
+
+**3. Build the whole thing.** You need a spare iPhone that [palera1n](https://palera.in) supports, a Mac and a Claude subscription. See [What you need](#what-you-need) and [Set it up](#set-it-up). The jailbreak is a manual step, and it's the only part you can't hand to Claude.
+
+## How this differs
+
+Other people got here first on parts of this, and some of their projects are more polished. What's different here is the trade: a jailbreak, in exchange for Claude Code with the run of the whole phone.
+
+- **[dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)** is the polished, no-jailbreak way to run agents in your pocket, on Android, iOS, HarmonyOS and desktop, with Claude Code as one of many agents. Its own iOS docs say it runs the agent on the phone with a bundled Node engine, inside the app sandbox: only its `/workspace` and a private `/tmp` are mounted, and even `danger-full-access` can't break out of the iOS sandbox. iOS pauses that engine soon after the app goes to the background. Phone control goes through CoreDevice and XCTest, with a confirmation on screen for each step. If you want agents on a stock phone, use dsh-Go. This project runs only Claude Code, outside any app sandbox, always on, and it drives the system Bluetooth stack and other apps directly. That needs a jailbroken spare phone.
+- **[imcynic/claude-code-ios](https://github.com/imcynic/claude-code-ios)** (Jan 2026) packaged Claude Code for jailbroken iOS, in a terminal. That showed it could be done. This adds the voice front end, the dashboard, the Bluetooth car link and the always-on services.
+- **Claude in CarPlay** (official) is voice chat for cars that have CarPlay. Mine doesn't.
+
+**This is an R&D project, not a product.** It works on one iPhone X, in one car. Try it, take it apart, borrow the pieces you like. There is no promise of support, updates or compatibility with other phones, and it will sometimes mishear you or cut you off. Issues and pull requests are welcome, and so are stories of what broke ([templates](.github/ISSUE_TEMPLATE), [good first issues](docs/good-first-issues.md)). If you only want the method and the lessons, read [SKILL.md](SKILL.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## What works and what doesn't
 
@@ -46,20 +94,6 @@ Turns a spare, jailbroken iPhone X into a dashboard computer: a CarPlay-style sc
 | Opening Maps with directions | Built, not confirmed on the phone |
 | Saying "Hey Claude" | Wakes the phone, but needed repeating. The newer matching here hasn't been tried by voice yet |
 | Surviving a full restart | **No.** The jailbreak must be loaded again from a computer. After a userspace restart (jailbreak still loaded) the brain and Bluetooth services came back by themselves |
-
-## Try it on a computer first
-
-No jailbreak and no phone: you type the questions, and get the same Claude, jokes and quick answers. You need Python 3.9 or newer and [Claude Code](https://claude.com/claude-code), signed in.
-
-```bash
-git clone https://github.com/logan-7743/car-assistant && cd car-assistant
-printf 'BRAIN_TOKEN=%s\nBRAIN_HOST=127.0.0.1\n' "$(openssl rand -hex 24)" > .env
-python3 brain/brain.py          # leave this running
-python3 brain/try.py            # in a second terminal
-python3 brain/try.py --humor r "what's in the news"     # pg, pg13 or r, which swears
-```
-
-Add `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` to `.env` to hear it out loud. Music, calls, texts and the dashboard need the phone.
 
 ## Where your words go
 
@@ -164,13 +198,28 @@ btnet reconnects your main phone over Bluetooth while this one is charging: at o
 
 `~` on the phone is `/var/jb/var/mobile`.
 
-## Use it as a skill
+## Install as a Claude Code plugin
+
+The repo is its own plugin marketplace, so the skill installs in one line. Inside Claude Code (v2.1.275 or later):
+
+```
+/plugin install car-assistant --marketplace logan-7743/car-assistant
+```
+
+From a terminal, the same in two steps (works on older versions too):
+
+```bash
+claude plugin marketplace add logan-7743/car-assistant
+claude plugin install car-assistant@logan-7743
+```
+
+Or without the plugin system:
 
 ```bash
 git clone https://github.com/logan-7743/car-assistant ~/.claude/skills/car-assistant
 ```
 
-Then ask Claude Code something like "set up my old iPhone as a car assistant".
+Then ask Claude Code something like "set up my old iPhone as a car assistant". The skill tells it to read the state table first and to ask before taking over the phone's screen.
 
 ## License
 

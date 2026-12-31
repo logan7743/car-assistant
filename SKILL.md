@@ -1,6 +1,6 @@
 ---
 name: car-assistant
-description: Turn a spare jailbroken iPhone into a dedicated car computer, or any always-on Claude device - run Claude Code on the phone itself with the owner's subscription, keep Bluetooth internet connected, listen and speak, and build and install unsigned Swift apps over USB. Use when the user wants Claude on an old iPhone, a CarPlay-style assistant, "Hey Claude" by voice, palera1n phone scripting, automatic Bluetooth tethering, or when working on this repo's app, brain or phone services.
+description: Turn a spare jailbroken iPhone into a dedicated car computer, or any always-on Claude device - run Claude Code on the phone itself with the owner's subscription and let it control the whole phone (shell, other apps, the system Bluetooth stack), keep Bluetooth internet connected, listen and speak, and build and install unsigned Swift apps over USB. Use when the user wants Claude on an old iPhone, a CarPlay-style assistant, "Hey Claude" by voice, palera1n phone scripting, automatic Bluetooth tethering, or when working on this repo's app, brain or phone services.
 ---
 
 # Car assistant on an old iPhone
@@ -15,6 +15,8 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 5. Ask before taking over the phone's screen. Opening apps for a test interrupts whatever the owner is doing on it.
 
 ## The design, and the reasons
+
+**The point is the whole phone, not a sandbox.** Agents can already run inside an ordinary iPhone app (dsh-Go does this without a jailbreak), but there they see only the app's own folder, and iOS pauses them soon after the app leaves the screen. A car computer needs the opposite: to stay on all day, to start other apps behind its dashboard, and to talk to the main phone through the system Bluetooth stack. So this project trades a jailbreak on a spare phone for Claude Code running as the phone's normal user with a shell over the whole device. Everything below follows from that trade, including the safety rules: an agent with that much reach needs a gate in code, not only in the prompt, before it sends or calls.
 
 **Claude runs on the phone.** The first version ran on a computer at home, reached over a tunnel. That fails when the computer sleeps, and adds delay. A Raspberry Pi in the car adds a second thing to power and maintain. The jailbroken phone can do the job alone.
 
