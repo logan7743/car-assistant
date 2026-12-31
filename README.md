@@ -46,13 +46,15 @@ Add `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` to `.env` to hear it out loud. 
 
 Then plug in a spare iPhone and ask "set up my old iPhone as a car assistant". More install options are [below](#install-as-a-claude-code-plugin).
 
-**3. Build the whole thing.** You need a spare iPhone that [palera1n](https://palera.in) supports, a Mac and a Claude subscription. See [What you need](#what-you-need) and [Set it up](#set-it-up). The jailbreak is a manual step, and it's the only part you can't hand to Claude.
+**3. Build the whole thing.** You need a spare iPhone that [palera1n](https://palera.in) supports, a Mac and a Claude subscription. See [What you need](#what-you-need) and [Set it up](#set-it-up). The jailbreak and the sign-ins are yours to do by hand; Claude Code can do most of the rest from the skill.
 
 ## How this differs
 
 Other people got here first on parts of this, and some of their projects are more polished. What's different here is the trade: a jailbreak, in exchange for Claude Code with the run of the whole phone.
 
-- **[dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)** is the polished, no-jailbreak way to run agents in your pocket, on Android, iOS, HarmonyOS and desktop, with Claude Code as one of many agents. Its own iOS docs say it runs the agent on the phone with a bundled Node engine, inside the app sandbox: only its `/workspace` and a private `/tmp` are mounted, and even `danger-full-access` can't break out of the iOS sandbox. iOS pauses that engine soon after the app goes to the background. Phone control goes through CoreDevice and XCTest, with a confirmation on screen for each step. If you want agents on a stock phone, use dsh-Go. This project runs only Claude Code, outside any app sandbox, always on, and it drives the system Bluetooth stack and other apps directly. That needs a jailbroken spare phone.
+- **[dsh-Go](https://github.com/ccch1mneyyy/dsh-Go) gets the credit first:** it's the polished, no-jailbreak way to put agents on a phone, on Android, iOS, HarmonyOS and desktop. Its own [iOS docs](https://github.com/ccch1mneyyy/dsh-Go/blob/main/app/ios/README.md) say the agent can't leave the app sandbox ("only `/workspace` and a private `/tmp` are mounted, and even `danger-full-access` can't break out of the iOS sandbox", translated) and that iOS pauses its engine soon after the app goes to the background. If you want agents on a stock phone, use dsh-Go.
+- **car-assistant makes the opposite trade:** a jailbroken spare phone, where Claude Code runs on the phone itself as its normal user, controls the whole phone (the system Bluetooth stack, other apps, its own services) and stays on all day.
+- **It never touches the car's controls.** It talks, plays media, and handles calls and texts through your main phone. Steering, brakes and everything else in the car stay yours.
 - **[imcynic/claude-code-ios](https://github.com/imcynic/claude-code-ios)** (Jan 2026) packaged Claude Code for jailbroken iOS, in a terminal. That showed it could be done. This adds the voice front end, the dashboard, the Bluetooth car link and the always-on services.
 - **Claude in CarPlay** (official) is voice chat for cars that have CarPlay. Mine doesn't.
 
