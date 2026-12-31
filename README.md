@@ -3,9 +3,9 @@
 **Claude Code running on an old iPhone, controlling the whole phone, not a sandbox.** It lives on a jailbroken iPhone X with a real shell, takes calls and texts through your main phone over Bluetooth, starts Spotify, Audible and YouTube, and answers by voice. My car has no CarPlay, so I made it the car's computer.
 
 <p align="center">
-  <img src="docs/demo.gif" width="480" alt="A hand holds a jailbroken iPhone X. After 'Hey Claude, play Homecoming' the screen shows 'I'm listening', the transcribed request and 'Starting Spotify', then a cartoon car with the song playing.">
+  <img src="docs/demo-drive.gif" width="640" alt="Split screen: on the left the driver at night; on the right the old iPhone's screen. He asks it to play his DJ on Spotify, the screen shows 'Starting Spotify', then Spotify's DJ says 'Welcome back, how you doing?' and the iPhone answers it: 'I'm doing great, thanks for asking, and welcome back to the passenger seat.'">
   <br>
-  <sub>Desk test, real time, no cuts. It heard "Connie West" for Kanye West, so you get a different "Homecoming". First real drive was Dec 30, and it was rough.</sub>
+  <sub>Second drive of the day, with the two cuts marked. It started Spotify's DJ on the phone, then answered the DJ's "How you doing?" as if I'd asked. First real drive was Dec 30, and it was rough.</sub>
 </p>
 
 <p align="center">
@@ -59,6 +59,12 @@ Other people got here first on parts of this, and some of their projects are mor
 - **Claude in CarPlay** (official) is voice chat for cars that have CarPlay. Mine doesn't.
 
 **This is an R&D project, not a product.** It works on one iPhone X, in one car. Try it, take it apart, borrow the pieces you like. There is no promise of support, updates or compatibility with other phones, and it will sometimes mishear you or cut you off. Issues and pull requests are welcome, and so are stories of what broke ([templates](.github/ISSUE_TEMPLATE), [good first issues](docs/good-first-issues.md)). If you only want the method and the lessons, read [SKILL.md](SKILL.md). Changes are in [CHANGELOG.md](CHANGELOG.md).
+
+<p align="center">
+  <img src="docs/demo.gif" width="480" alt="A hand holds a jailbroken iPhone X. After 'Hey Claude, play Homecoming' the screen shows 'I'm listening', the transcribed request and 'Starting Spotify', then a cartoon car with the song playing.">
+  <br>
+  <sub>Desk test, real time, no cuts. It heard "Connie West" for Kanye West, so you get a different "Homecoming".</sub>
+</p>
 
 ## What works and what doesn't
 
