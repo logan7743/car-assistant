@@ -2,16 +2,18 @@
 // for texts, turning on Settings > Bluetooth > (i) next to this phone > Show Message Notifications.
 //   btphone status | call <number> | answer | hangup
 //   btphone messages [inbox|sent] [count] | read <handle> | text <number>   (the message itself comes on standard input)
+//   btphone contacts   (every name with its numbers; needs Sync Contacts, on the same page of that phone's settings)
 //   btphone serve : stays connected as the hands-free device, one JSON request per line in, answers and call events out
 // Prints one JSON object. Phone numbers and messages are never logged.
 #import <CoreBluetooth/CoreBluetooth.h>
 #import <Foundation/Foundation.h>
+#import "mainphone.h"
 #import <fcntl.h>
 #import <sys/file.h>
 #import <sys/socket.h>
-enum { HANDSFREE = 8, MESSAGES = 2 };   // channels an iPhone lists in its service directory
+enum { HANDSFREE = 8, MESSAGES = 2, PHONEBOOK = 13 };   // channels an iPhone lists in its service directory
 @interface NSObject (Classic)
-- (id)initWithQueue:(id)q options:(id)o; - (id)retrievePairedPeersWithOptions:(id)o; - (long)internalState; - (void)connectPeer:(id)p options:(id)o;
+- (id)initWithQueue:(id)q options:(id)o; - (long)internalState; - (void)connectPeer:(id)p options:(id)o;
 - (void)setConnectL2CAPCallback:(id)b; - (void)openL2CAPChannel:(unsigned short)p; - (void)closeL2CAPChannel:(unsigned short)p; - (int)socketFD;
 @end
 static void spin(double s) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
@@ -23,7 +25,7 @@ static void finish(NSDictionary *d) {
 @interface Channel : NSObject @property int line; @property long credits, taken; @property NSMutableData *got; @property BOOL open; @end
 @implementation Channel @end
 static int sock = -1, answered = -1, answer; static NSMutableData *raw; static NSMutableDictionary<NSNumber *, Channel *> *channels;
-static Channel *hands, *msgs;
+static Channel *hands, *msgs, *book, *with;   // `with`: whichever of the last two is being talked to
 static uint8_t crc(const uint8_t *p, int n) { uint8_t f = 0xff; while (n--) { f ^= *p++; for (int i = 0; i < 8; i++) f = f & 1 ? (f >> 1) ^ 0xe0 : f >> 1; } return 0xff - f; }
 static void frame(int to, int control, const uint8_t *p, int n, int grant) {
     uint8_t b[600]; int l = 0; b[l++] = to << 2 | 3; b[l++] = control;
@@ -60,7 +62,7 @@ static id peer;
 static NSString *link_(void) {
     raw = [NSMutableData data]; channels = [NSMutableDictionary dictionary];
     id classic = [[NSClassFromString(@"CBClassicManager") alloc] initWithQueue:nil options:@{}];
-    for (int i = 0; i < 12 && !peer; i++) { spin(0.25); peer = [[classic retrievePairedPeersWithOptions:@{}] firstObject]; }
+    for (int i = 0; i < 12 && !peer; i++) { spin(0.25); peer = mainPhone(classic); }
     if (!peer) return @"no paired phone";
     static __unused id keep; keep = classic; __block id opened = nil; [peer setConnectL2CAPCallback:^(id a, id b, id c) { opened = a; }];
     if ([peer internalState] != 2) { [classic connectPeer:peer options:@{}]; for (int i = 0; i < 16 && [peer internalState] != 2; i++) spin(0.25); }
@@ -81,7 +83,7 @@ static Channel *open_(int number) {   // nil when refused
 }
 static void shut(Channel *c) { if (c.open) { frame(c.line, 0x53, 0, 0, -1); pump(0.3); c.open = NO; } }
 static void logout(void);
-static void close_(void) { if (sock < 0) return; if (msgs.open) logout(); shut(msgs); shut(hands); frame(0, 0x53, 0, 0, -1); pump(0.3); close(sock); [peer closeL2CAPChannel:(unsigned short)3]; spin(0.3); }
+static void close_(void) { if (sock < 0) return; for (Channel *c in @[msgs ?: [Channel new], book ?: [Channel new]]) if (c.open) { with = c; logout(); shut(c); } shut(hands); frame(0, 0x53, 0, 0, -1); pump(0.3); close(sock); [peer closeL2CAPChannel:(unsigned short)3]; spin(0.3); }
 static void put(Channel *c, NSData *d) {
     for (NSUInteger i = 0; i < d.length; i += 400) {
         until(3, ^{ return (BOOL)(c.credits > 0); }); c.credits--;
@@ -136,14 +138,15 @@ static NSDictionary *calls(NSString *what, NSString *number) {
     return callState();
 }
 
-// MARK: texts (Message Access Profile)
-static uint32_t connection;
+// MARK: texts (Message Access Profile) and contacts (Phone Book Access Profile), which speak the same language
+static uint32_t msgsID, bookID;
+#define connection (*(with == book ? &bookID : &msgsID))
 static NSMutableData *packet(uint8_t op) { uint8_t b[] = {op, 0, 0}; return [NSMutableData dataWithBytes:b length:3]; }
 static void head(NSMutableData *d, uint8_t id, NSData *v) { uint16_t n = CFSwapInt16HostToBig(v.length + 3); [d appendBytes:&id length:1]; [d appendBytes:&n length:2]; [d appendData:v]; }
 static void number(NSMutableData *d, uint8_t id, uint32_t v) { v = CFSwapInt32HostToBig(v); [d appendBytes:&id length:1]; [d appendBytes:&v length:4]; }
 static NSData *name(NSString *s) { NSMutableData *d = [[s dataUsingEncoding:NSUTF16BigEndianStringEncoding] mutableCopy]; if (s.length) [d appendBytes:"\0\0" length:2]; return d; }
 static int talk(NSMutableData *d, NSData **reply) {   // sends one packet and waits for the whole answer
-    uint16_t n = CFSwapInt16HostToBig(d.length); [d replaceBytesInRange:NSMakeRange(1, 2) withBytes:&n]; NSMutableData *got = msgs.got; got.length = 0; put(msgs, d);
+    uint16_t n = CFSwapInt16HostToBig(d.length); [d replaceBytesInRange:NSMakeRange(1, 2) withBytes:&n]; NSMutableData *got = with.got; got.length = 0; put(with, d);
     NSUInteger (^size)(void) = ^NSUInteger { const uint8_t *b = got.bytes; return got.length < 3 ? NSUIntegerMax : b[1] << 8 | b[2]; };
     if (!until(12, ^{ return (BOOL)(got.length >= 3 && got.length >= size()); })) return 0;
     if (reply) *reply = [got subdataWithRange:NSMakeRange(0, size())];
@@ -157,13 +160,17 @@ static void body(NSData *r, NSMutableData *into) {
         i += n;
     }
 }
+static BOOL hello(const uint8_t *who, int *code) {
+    NSMutableData *d = packet(0x80); [d appendBytes:"\x10\x00\x0f\xa0" length:4]; head(d, 0x46, [NSData dataWithBytes:who length:16]);
+    NSData *r; if ((*code = talk(d, &r)) != 0xa0) return NO;
+    const uint8_t *b = r.bytes; for (NSUInteger i = 7; i + 5 <= r.length; i++) if (b[i] == 0xcb) { connection = b[i + 1] << 24 | b[i + 2] << 16 | b[i + 3] << 8 | b[i + 4]; break; }
+    return YES;
+}
 static NSString *login(void) {
     const uint8_t who[] = {0xbb, 0x58, 0x2b, 0x40, 0x42, 0x0c, 0x11, 0xdb, 0xb0, 0xde, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66};
-    NSMutableData *d = packet(0x80); [d appendBytes:"\x10\x00\x0f\xa0" length:4]; head(d, 0x46, [NSData dataWithBytes:who length:16]);
-    NSData *r; int code = talk(d, &r);
+    int code = 0; hello(who, &code); NSMutableData *d;
     if (code == 0xc3) return @"the main phone hasn't allowed messages: turn on Show Message Notifications for this phone in its Bluetooth settings";
     if (code != 0xa0) return @"the main phone refused messages";
-    const uint8_t *b = r.bytes; for (NSUInteger i = 7; i + 5 <= r.length; i++) if (b[i] == 0xcb) { connection = b[i + 1] << 24 | b[i + 2] << 16 | b[i + 3] << 8 | b[i + 4]; break; }
     for (NSString *folder in @[@"telecom", @"msg"]) { d = packet(0x85); [d appendBytes:"\x02\x00" length:2]; number(d, 0xcb, connection); head(d, 0x01, name(folder)); if (talk(d, nil) != 0xa0) return @"the message folders didn't open"; }
     return nil;
 }
@@ -212,6 +219,21 @@ static NSDictionary *text(NSString *to, NSString *say) {
     return code == 0xa0 ? @{@"sent": @YES} : @{@"problem": [NSString stringWithFormat:@"the main phone didn't take the message (%#x)", code]};
 }
 
+static NSDictionary *contacts(void) {
+    if (!book.open) {
+        if (!(book = open_(PHONEBOOK))) return @{@"problem": @"the main phone refused contacts"};
+        with = book; int code = 0;
+        const uint8_t who[] = {0x79, 0x61, 0x35, 0xf0, 0xf0, 0xc5, 0x11, 0xd8, 0x09, 0x66, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66};
+        if (!hello(who, &code)) { shut(book); return @{@"problem": [NSString stringWithFormat:@"the main phone hasn't allowed contacts: turn on Sync Contacts for this phone in its Bluetooth settings (%#x)", code]}; }
+    }
+    with = book; int code;
+    const uint8_t o[] = {0x04, 2, 0xff, 0xff, 0x06, 8, 0, 0, 0, 0, 0, 0, 0, 0x86, 0x07, 1, 1};   // everyone, but only names and numbers, as vCard 3.0
+    NSData *all = fetch(@"x-bt/phonebook", @"telecom/pb.vcf", [NSData dataWithBytes:o length:sizeof o], &code);
+    if (code != 0xa0) return @{@"problem": [NSString stringWithFormat:@"couldn't read the contacts (%#x)", code]};
+    if (!all.length) return @{@"problem": @"the main phone shares no contacts: turn on Sync Contacts for this phone in its Bluetooth settings"};
+    return @{@"cards": [[NSString alloc] initWithData:all encoding:NSUTF8StringEncoding] ?: @""};
+}
+
 static NSDictionary *run(NSString *what, NSArray<NSString *> *args, NSString *say) {
     NSString *arg = args.firstObject ?: @"";
     BOOL call = [@[@"status", @"call", @"answer", @"hangup", @"swap"] containsObject:what], msg = [@[@"messages", @"read", @"text"] containsObject:what];
@@ -227,7 +249,8 @@ static NSDictionary *run(NSString *what, NSArray<NSString *> *args, NSString *sa
         NSString *p = handsfree(); if (p) return @{@"problem": p};
         return [at(@"AT+BVRA=1", 4) containsString:@"OK"] ? @{@"listening": @YES} : @{@"problem": @"the main phone didn't start Siri"};
     }
-    if (!call && !msg) return @{@"problem": @"btphone serve | status | call | answer | hangup | messages | read | text"};
+    if ([what isEqual:@"contacts"]) return contacts();
+    if (!call && !msg) return @{@"problem": @"btphone serve | status | call | answer | hangup | messages | read | text | contacts"};
     if ([what isEqual:@"call"] || [what isEqual:@"text"]) {
         arg = [[arg componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" ()-."]] componentsJoinedByString:@""];
         if ([arg rangeOfString:@"^\\+?[0-9]{3,15}$" options:NSRegularExpressionSearch].location == NSNotFound) return @{@"problem": @"that isn't a phone number"};
@@ -239,12 +262,16 @@ static NSDictionary *run(NSString *what, NSArray<NSString *> *args, NSString *sa
     // The main phone refuses this channel a second time on the same link, so once open it stays open.
     if (!msgs.open) {
         if (!(msgs = open_(MESSAGES))) return @{@"problem": @"the main phone refused messages"};
+        with = msgs;
         NSString *problem = login(); if (problem) { shut(msgs); return @{@"problem": problem}; }
     }
+    with = msgs;
     if ([what isEqual:@"messages"]) return messages([arg isEqual:@"sent"] ? @"sent" : @"inbox", args.count > 1 ? MAX(1, MIN(50, args[1].intValue)) : 10);
     return [what isEqual:@"read"] ? read_(arg) : text(arg, say);
 }
 /// Stays connected: takes {"id", "do", "args", "text"} per line, answers with the same id, and reports calls as they happen.
+static volatile sig_atomic_t leaving;
+static void leave(int s) { leaving = 1; }
 static int serve(void) {
     NSString *problem = link_() ?: handsfree(); if (problem) return finish(@{@"event": @"link", @"problem": problem}), 1;
     finish(@{@"event": @"link", @"connected": @YES});
@@ -255,7 +282,7 @@ static int serve(void) {
         last = now; again = idle ? 0 : CFAbsoluteTimeGetCurrent() + 1.5;   // follow a call closely until it is over
     };
     report();
-    while (hands.open) { @autoreleasepool {
+    while (hands.open && !leaving) { @autoreleasepool {   // always ends by hanging up: the main phone refuses a new line while it thinks the old one is open
         if (!pump(0.2)) break;
         spin(0.005);
         NSString *heard = [[NSString alloc] initWithData:hands.got encoding:NSISOLatin1StringEncoding];
@@ -280,7 +307,7 @@ int main(int n, char **v) { @autoreleasepool {
     NSString *what = n > 1 ? @(v[1]) : @"", *say = nil; NSMutableArray *args = [NSMutableArray array]; for (int i = 2; i < n; i++) [args addObject:@(v[i])];
     int lock = open("/var/jb/var/mobile/.btphone.lock", O_CREAT | O_RDWR, 0600);   // the main phone accepts one link at a time
     if (flock(lock, LOCK_EX | LOCK_NB)) return finish(@{@"problem": @"another btphone is connected"}), 1;
-    if ([what isEqual:@"serve"]) return serve();
+    if ([what isEqual:@"serve"]) { signal(SIGTERM, leave); return serve(); }
     if ([what isEqual:@"text"]) say = [[NSString alloc] initWithData:[NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile] encoding:NSUTF8StringEncoding];
     alarm(50); NSString *problem = link_(); NSDictionary *out = problem ? @{@"problem": problem} : run(what, args, say);
     close_(); finish(out);

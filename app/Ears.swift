@@ -38,10 +38,30 @@ final class Ears {
         ask.async { self.sound = []; self.speaking = false; self.decoded = 0; self.armed = armed; self.words = words; SherpaOnnxVoiceActivityDetectorReset(self.detector) }
     }
     /// The wake word was heard: keep the whole sentence from here on.
-    func arm() { ask.async { self.armed = true } }
+    func arm() { ask.async { self.armed = true; self.keep(2.2) } }   // what came before was a song or other talk, not the request
     /// "Hey Claude" has done its job and nothing followed yet, so it needn't be part of what comes next.
     func forget() { ask.async { if !self.speaking { self.keep(0.5) } } }
     func stop() { ask.async { self.words = nil; self.sound = [] } }
+    #if DEVTOOLS
+    /// Test build only: the last minute of microphone sound, to tune the hearing against a real car. It stays on the phone.
+    func save(_ path: String) { ask.async { try? DevTools.tape.withUnsafeBytes { Data($0) }.write(to: URL(fileURLWithPath: path)); DevTools.tape = [] } }
+    #endif
+
+    /// The sentence just heard, as a small AAC file (about 3 kB per second), since it travels over Bluetooth.
+    func clip(_ done: @escaping (Data?) -> Void) {
+        ask.async {
+            let sound = self.sound, file = FileManager.default.temporaryDirectory.appendingPathComponent("heard.aac")
+            guard sound.count > Ears.rate / 3, let b = AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: AVAudioFrameCount(sound.count)) else { return done(nil) }
+            b.frameLength = b.frameCapacity; sound.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress!, count: sound.count) }
+            do {
+                do {   // the file is complete once this goes away
+                    let out = try AVAudioFile(forWriting: file, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Ears.rate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 24000], commonFormat: .pcmFormatFloat32, interleaved: false)
+                    try out.write(from: b)
+                }
+                let data = try Data(contentsOf: file); try? FileManager.default.removeItem(at: file); done(data)
+            } catch { self.log.error("clip: \(error.localizedDescription, privacy: .public)"); done(nil) }
+        }
+    }
 
     /// Called from the audio thread with whatever format the microphone has.
     func accept(_ buffer: AVAudioPCMBuffer) {
@@ -60,6 +80,9 @@ final class Ears {
     private func take(_ new: [Float]) {
         lock.lock(); behind -= 1; let late = behind > 2; lock.unlock()
         guard words != nil else { return }
+        #if DEVTOOLS
+        DevTools.tape += new; if DevTools.tape.count > 90 * Ears.rate { DevTools.tape.removeFirst(DevTools.tape.count - 75 * Ears.rate) }
+        #endif
         sound += new; SherpaOnnxVoiceActivityDetectorAcceptWaveform(detector, new, Int32(new.count))
         while SherpaOnnxVoiceActivityDetectorEmpty(detector) == 0 { SherpaOnnxVoiceActivityDetectorPop(detector) }   // its own copies aren't needed
         let on = SherpaOnnxVoiceActivityDetectorDetected(detector) != 0
@@ -73,19 +96,31 @@ final class Ears {
     private func keep(_ seconds: Double) {
         let extra = sound.count - Int(seconds * Double(Ears.rate)); if extra > 0 { sound.removeFirst(extra); decoded = max(0, decoded - extra) }
     }
-    private func hear(_ paused: Bool) {
-        let began = CFAbsoluteTimeGetCurrent(); decoded = sound.count
-        guard let stream = SherpaOnnxCreateOfflineStream(model) else { return }
+    private func read(_ sound: [Float]) -> String {
+        guard let stream = SherpaOnnxCreateOfflineStream(model) else { return "" }
         defer { SherpaOnnxDestroyOfflineStream(stream) }
         SherpaOnnxAcceptWaveformOffline(stream, Int32(Ears.rate), sound, Int32(sound.count)); SherpaOnnxDecodeOfflineStream(model, stream)
-        guard let r = SherpaOnnxGetOfflineStreamResult(stream) else { return }
-        let text = String(cString: r.pointee.text).trimmingCharacters(in: .whitespaces); SherpaOnnxDestroyOfflineRecognizerResult(r)
+        guard let r = SherpaOnnxGetOfflineStreamResult(stream) else { return "" }
+        defer { SherpaOnnxDestroyOfflineRecognizerResult(r) }
+        return String(cString: r.pointee.text).trimmingCharacters(in: .whitespaces)
+    }
+    private func hear(_ paused: Bool) {
+        let began = CFAbsoluteTimeGetCurrent(); decoded = sound.count
+        let text = read(sound)
         took = CFAbsoluteTimeGetCurrent() - began
         #if DEVTOOLS
         log.notice("state ears \(paused ? "end" : "part", privacy: .public) \(Double(self.sound.count) / Double(Ears.rate), format: .fixed(precision: 1))s in \(self.took, format: .fixed(precision: 2))s: \(text, privacy: .public)")
         #endif
-        guard !text.isEmpty, let words else { return }
-        DispatchQueue.main.async { words(text, paused) }
+        guard let words else { return }
+        if !text.isEmpty { DispatchQueue.main.async { words(text, paused) } }
+        // Over a talking video or a song, the model follows the loudest voice and loses a short "Hey Claude". Hearing only the last moment finds it more often.
+        if !armed, sound.count > Int(2.2 * Double(Ears.rate)) {
+            let last = read(Array(sound.suffix(Int(1.6 * Double(Ears.rate)))))
+            #if DEVTOOLS
+            log.notice("state ears last: \(last, privacy: .public)")
+            #endif
+            if last.range(of: "\\b(hey|hay|hi|ok|okay)\\b", options: [.regularExpression, .caseInsensitive]) != nil { DispatchQueue.main.async { words(last, false) } }
+        }
     }
 }
 #else
@@ -95,6 +130,7 @@ final class Ears {   // the engine isn't built in: Apple's recogniser is used
     func arm() {}
     func forget() {}
     func stop() {}
+    func clip(_ done: @escaping (Data?) -> Void) { done(nil) }
     func accept(_ buffer: AVAudioPCMBuffer) {}
 }
 #endif

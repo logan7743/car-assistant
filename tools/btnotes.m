@@ -2,6 +2,7 @@
 // btnotes com.tencent.xin [other.app ...] : prints {"app","title","message"} for each new one, and {"connected":...} for the link.
 // It asks which app a notification belongs to first, and never requests the words of any app that isn't named.
 #import <Foundation/Foundation.h>
+#import "mainphone.h"
 #import <CoreBluetooth/CoreBluetooth.h>
 #define ID(s) [CBUUID UUIDWithString:@s]
 #define SERVICE ID("7905F431-B5CE-4E99-A40F-4B1E122D00D0")
@@ -9,7 +10,7 @@
 #define CONTROL ID("69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9")
 #define DATA ID("22EAC6E9-24D6-4BB5-BE44-B36ACE7C7BFB")
 @interface NSObject (Classic)
-- (id)initWithQueue:(id)q options:(id)o; - (id)retrievePairedPeersWithOptions:(id)o; - (id)identifier;
+- (id)initWithQueue:(id)q options:(id)o; - (id)identifier;
 @end
 static void line(NSDictionary *d) { puts([[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:d options:NSJSONWritingSortedKeys error:nil] encoding:NSUTF8StringEncoding].UTF8String); }
 @interface Notes : NSObject <CBCentralManagerDelegate, CBPeripheralDelegate>
@@ -66,7 +67,7 @@ static void line(NSDictionary *d) { puts([[NSString alloc] initWithData:[NSJSONS
 int main(int n, char **v) { @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0); if (n < 2) return fprintf(stderr, "btnotes <app id> ...\n"), 2;
     id classic = [[NSClassFromString(@"CBClassicManager") alloc] initWithQueue:nil options:@{}]; id peer = nil;
-    for (int i = 0; i < 12 && !peer; i++) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]]; peer = [[classic retrievePairedPeersWithOptions:@{}] firstObject]; }
+    for (int i = 0; i < 12 && !peer; i++) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]]; peer = mainPhone(classic); }
     Notes *w = [Notes new]; w.who = [peer identifier]; if (!w.who) return line(@{@"problem": @"no paired phone"}), 1;
     NSMutableSet *apps = [NSMutableSet set]; for (int i = 1; i < n; i++) [apps addObject:@(v[i])]; w.apps = apps;
     __unused CBCentralManager *c = [[CBCentralManager alloc] initWithDelegate:w queue:nil];

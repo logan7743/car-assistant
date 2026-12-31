@@ -2,13 +2,19 @@
 
 Turns a spare, jailbroken iPhone X into a dashboard computer: a CarPlay-style screen, spoken answers from Claude, and maps. [Claude Code](https://claude.com/claude-code) runs **on the phone itself**, on your own Claude subscription. The phone gets its internet from your everyday phone over Bluetooth, so there is no server and no Raspberry Pi in the car.
 
-This is a personal experiment that works on one iPhone X. Expect to adapt it. If you only want the method and the lessons, read [SKILL.md](SKILL.md); it also works as a Claude Code skill.
+<p align="center">
+  <img src="docs/demo.gif" width="480" alt="A hand holds a jailbroken iPhone X. After 'Hey Claude, play Homecoming' the screen shows 'I'm listening', the transcribed request and 'Starting Spotify', then a cartoon car with the song playing.">
+  <br>
+  <sub>Desk test, real time, no cuts. It heard "Connie West" for Kanye West, so you get a different "Homecoming". First real drive was Dec 30, and it was rough.</sub>
+</p>
+
+**This is an R&D project, not a product.** It works on one iPhone X, in one car. Try it, take it apart, borrow the pieces you like. There is no promise of support, updates or compatibility with other phones, and it will sometimes mishear you or cut you off. Issues and pull requests are welcome, and so are stories of what broke. If you only want the method and the lessons, read [SKILL.md](SKILL.md); it also works as a Claude Code skill.
 
 ## What works and what doesn't
 
 | | State |
 |---|---|
-| Claude answering on the phone, with no computer involved | Works. First words usually in 2–3 seconds over Bluetooth |
+| Claude answering on the phone, with no computer involved | Works. On Dec 30, through the main phone's **Wi-Fi hotspot**: first words in 2.5–3 s for things Claude knows, market prices and headlines, and 8–14 s when it has to search the web. Bluetooth internet, the fallback, was about 50 times slower than that hotspot in the same test (20–36 kB/s against 1,500–2,100) |
 | Natural voice (Azure Speech, optional) | Works |
 | Bluetooth internet reconnecting by itself | Works after cutting the link with both phones nearby (3–4 seconds). Not yet tested by driving away and back |
 | The assistant restarting after a crash | Works |
@@ -17,10 +23,19 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Turn-by-turn directions on the Car screen (spoken or muted) | Followed a simulated drive on the phone, in both layouts. **Not yet used in a moving car** |
 | Upright and sideways layouts | Checked on the phone with pictures of every screen (the pictures leave out the map itself) |
 | Seeing and controlling music on the main phone, any app, over Bluetooth | Play and pause work, even when no music app was open. The sound comes from the main phone, meant for the car's own Bluetooth |
-| Spotify by name (`connect-spotify.sh`) | Goes straight to Spotify's own remote control instead of through Siri. Built, **untested with a real account**. Spotify has no documented way to start its AI DJ from outside; the code tries, and says so if it's refused |
+| Spotify by name (`connect-spotify.sh`) | Works with a real Premium account. Create the app at developer.spotify.com/dashboard, and add your own account under its User Management tab or sign-in fails with "Something went wrong". Covers come from Spotify. Spotify has no documented way to start its AI DJ from outside; the code tries, and says so if it's refused |
+| Spotify on the car phone itself, behind the dashboard | Works when the Spotify app is installed on the car phone: "play ..." starts it with the dashboard still on screen (2–3 seconds, about 8 from asleep), and pause, skip, back, the dashboard's buttons, covers and pausing while you talk all work. **The sound comes from the car phone's own speaker; sending it to the car is untested** |
+| Spotify podcasts and DJ | "Find a Modern Wisdom episode about goals" lists matching episodes for Claude to choose from, and the DJ starts through the remote control. Picking the episode you left unfinished needs the `user-read-playback-position` permission |
+| Audible on the car phone | "Play my Harry Potter book" resumes where you stopped, hidden behind the dashboard, in about 4 seconds. A book never played on this phone is found by opening catalog matches one at a time, which is slow and shows the app |
+| YouTube on the car phone | "Play ... on YouTube" searches without a key, opens the video, skips an ad, and returns to the dashboard with the video in a small window in the top left corner, which every screen keeps free while it is there (12–40 seconds, depending on ads). The app is on screen while it starts. The video pauses while you talk to Claude and starts again after (about 4 seconds, by pressing the window's own play button; about half a minute if YouTube has closed the window and the video has to be opened again). The dashboard shows a card with the video's title and thumbnail. **Music videos don't work**: free YouTube refuses picture-in-picture for them, so songs go to Spotify. **The window has to stay in sight**: YouTube asks iOS to pause a video 30 seconds after its window is pushed off the edge, since sound alone is a YouTube Premium feature, and this project leaves that alone. Ads in the middle of a video are not skipped |
+| Knowing when the driver has finished speaking | Waits about 1.5 s after the speech detector hears a pause (longer after words like "play" or "that"), and keeps waiting while the microphone still hears a voice. Settings has a Patient choice for people who think out loud |
+| Now-playing screen | Cover, centred title, progress bar with time left for anything that reports it (Spotify, Audible); wide thumbnail for YouTube. "Hey Claude" slides a pop-up over it that shows listening, looking or talking (used on a real drive) |
 | Calls through the main phone, over Bluetooth | Calling by voice request and hanging up work, with a call screen that shows who and how long. During directions the call shrinks to a bar. **Answering an incoming call and the sound in a car are untested** |
-| Texts through the main phone, over Bluetooth | Listing, reading and sending work, once "Show Message Notifications" is on for this phone. A new text shows a banner within about 15 seconds and Claude offers to read it. Contacts are refused, so names are learned |
-| WeChat messages | A new message shows as an alert. Writing or calling through Siri is built, always asks first, and is **untested** |
+| Texts through the main phone, over Bluetooth | Listing, reading and sending work, once "Show Message Notifications" is on for this phone. A new text shows a banner within about 15 seconds and Claude offers to read it. Names come from the contacts below |
+| Contacts from the main phone, over Bluetooth | Connects, and asks for the list once a day, as a car stereo does. The list stays on the car phone and Claude sees only the matches it looks up. Needs **Sync Contacts** turned on for this phone in the main phone's Bluetooth settings. **Not yet tried with a real list**: the main phone still reports none |
+| Wardrobe for the idle characters (in Settings) | Five hats, four pairs of glasses, four neck items, seven colors, and a choice to keep one character. Every item checked in pictures on all four characters. The page opens on the phone |
+| Settings page (the gear, only while parked) | 11 voices to try and choose from, talking speed, humor (PG, PG-13 or R, which swears), chatting while it looks things up, and how long to wait when you pause. Checked on the phone; the choices are kept |
+| WeChat messages | A new message on the main phone shows as an alert and can be read aloud. Sending and calling are turned off: one account can't be logged in on both phones, and going through Siri gave no way to tell whether a message was sent |
 | Several things at once (call, message, turn, Claude's answer, music) | Checked on the phone with faked calls and messages: the call wins, and answers and messages wait and come back. **Not tested with real simultaneous calls** |
 | Idle characters | Four little animated friends take turns when nothing else needs the screen. When stopped they fill it: one drives off and comes back, one climbs out of its box and walks around the edge, two play hide and seek. Small and calm when moving. Filmed on the phone in both orientations; drawing them costs iOS about an eighth of one core more than an empty screen |
 | Own speech recognition | "Hey Claude" and requests are understood on the phone by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with a 110-million-parameter Parakeet model, not by Apple's dictation. Tested with computer voices, clean and with road noise added, and through the air. Not yet tested in a moving car |
@@ -31,6 +46,29 @@ This is a personal experiment that works on one iPhone X. Expect to adapt it. If
 | Opening Maps with directions | Built, not confirmed on the phone |
 | Saying "Hey Claude" | Wakes the phone, but needed repeating. The newer matching here hasn't been tried by voice yet |
 | Surviving a full restart | **No.** The jailbreak must be loaded again from a computer. After a userspace restart (jailbreak still loaded) the brain and Bluetooth services came back by themselves |
+
+## Try it on a computer first
+
+No jailbreak and no phone: you type the questions, and get the same Claude, jokes and quick answers. You need Python 3.9 or newer and [Claude Code](https://claude.com/claude-code), signed in.
+
+```bash
+git clone https://github.com/logan-7743/car-assistant && cd car-assistant
+printf 'BRAIN_TOKEN=%s\nBRAIN_HOST=127.0.0.1\n' "$(openssl rand -hex 24)" > .env
+python3 brain/brain.py          # leave this running
+python3 brain/try.py            # in a second terminal
+python3 brain/try.py --humor r "what's in the news"     # pg, pg13 or r, which swears
+```
+
+Add `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` to `.env` to hear it out loud. Music, calls, texts and the dashboard need the phone.
+
+## Where your words go
+
+- "Hey Claude" is recognised on the phone. What is said without it isn't sent anywhere by this project, except a reply right after Claude asks you something.
+- What you say after it goes to Claude, through your own account, with your location, area and connected Bluetooth device names.
+- With an Azure Speech key, a recording of that sentence also goes to Microsoft to get names right, with a list of artists you played lately, and so does the text of every answer, to be spoken. Without a key, neither happens.
+- Contacts stay on the phone. Claude sees the matches for a name it looks up, and Microsoft sees them only when an answer says them aloud.
+- Market prices come from Yahoo Finance and headlines from BBC and NPR, fetched when you ask for them.
+- The phone keeps your last 200 requests in `work/heard.jsonl`, to find out what it mishears. Delete it whenever you like.
 
 ## What you need
 
@@ -108,7 +146,7 @@ The project also uses an older Claude Code, 2.1.112, with a small local change s
 Car app (Swift) -- question --> brain.py -- text --> Claude Code on Node for iOS --> Anthropic
       ^                            |
       +---- sentences + audio -----+---- text --> Azure Speech (optional)
-btnet keeps the Bluetooth internet link up while the phone is charging and has no Wi-Fi
+btnet reconnects your main phone over Bluetooth while this one is charging: at once with no Wi-Fi, once a minute with it
 ```
 
 | Path here | On the phone | What it is |
@@ -117,6 +155,7 @@ btnet keeps the Bluetooth internet link up while the phone is charging and has n
 | `brain/` | `~/assistant/` | Keeps one Claude process warm and streams answers sentence by sentence. Service: `local.car.brain` |
 | `phone-claude/` | `~/cc/` | Node launcher, iOS fixes for Claude Code, download and sign-in scripts |
 | `tools/btnet.m` | `/var/jb/usr/bin/btnet` | Bluetooth reconnect. Service: `local.car.btnet` |
+| `tools/roomy.c` | `/var/jb/usr/bin/roomy` | Starts the brain without the 18 MB limit iOS puts on background services |
 | `tools/btmusic.m`, `btphone.m`, `btnotes.m` | `/var/jb/usr/bin/` | Music, calls and texts, and WeChat alerts from the main phone. The brain keeps all three running |
 | `tools/loud.m` | `/var/jb/usr/bin/loud` | Says a request to Siri on the main phone at a clear volume, then restores the volume |
 | `tools/screen.m` | `~/screen` | For testing: pictures of the phone's real screen, map and running animations included |

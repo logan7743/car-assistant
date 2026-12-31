@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Calls and texts through the main phone, from the command line. Claude uses this in the car.
 
+phone.py find <name>                     that person's numbers, from the main phone's contacts; also finds names that sound alike
+phone.py sync                            fetch the contacts again
 phone.py messages [inbox|sent] [count]   newest first, long ones cut short
 phone.py read <handle>                   one whole message
 phone.py draft-text <number> <message>   prepares a text; read it back to the driver
 phone.py draft-call <number>             prepares a call; say who you are about to call
 phone.py siri "Play Jazz on Spotify"     says it to Siri on the main phone: play, open, search or show something
-phone.py draft-siri "Call Sam on WeChat" the same for anything that reaches another person
+phone.py draft-siri "..."                the same for anything that reaches another person
 phone.py confirm                         sends the text or places the call. Works only after the driver has answered yes
 phone.py wechat                          WeChat messages that arrived since the phone connected
 phone.py cancel | status | answer | hangup | swap

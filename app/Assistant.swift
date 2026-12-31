@@ -26,7 +26,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private var command = "", session = 0, armed = false, started = false, replyOnly = false, missed = "", lastHeard = Date.distantPast
     private let geocoder = CLGeocoder()
     private var area = "", areaAt: CLLocation?
-    private var asked = "", line = [Line](), playing: Line?, paused = false, current: Ask?
+    private var asked = "", line = [Line](), playing: Line?, paused = false, current: Ask?, spoken = false
     private typealias Line = (text: String, audio: Data?)
     /// One question to Claude. It keeps running when it has to give up the screen, and its answer waits for a good moment.
     final class Ask {
@@ -156,7 +156,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         replyOnly && Date().timeIntervalSince(replyFrom) < 1.5 && (" " + Self.plain(asked) + " ").contains(" " + Self.plain(words) + " ")
     }
     private func stopListening() {
-        session += 1; pause?.invalidate(); refresh?.invalidate()
+        session += 1; betterAsked = nil; better = nil; pause?.invalidate(); refresh?.invalidate()
         feed.ears = nil; ears?.stop(); feed.request = nil; request?.endAudio(); task?.cancel(); request = nil; task = nil
     }
     private func stopMicrophone() {
@@ -170,10 +170,25 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         stopMicrophone()
         let audio = AVAudioSession.sharedInstance()
         // A2DP keeps car music in full quality; the phone's own microphone does the listening.
-        try audio.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothA2DP, .mixWithOthers, .defaultToSpeaker])
+        var mode = AVAudioSession.Mode.default, cancel = false
+        #if DEVTOOLS
+        mode = DevTools.mic == "chat" ? .voiceChat : DevTools.mic == "video" ? .videoRecording : DevTools.mic == "raw" ? .measurement : .default; cancel = DevTools.mic == "cancel"
+        #endif
+        try audio.setCategory(.playAndRecord, mode: mode, options: [.allowBluetoothA2DP, .mixWithOthers, .defaultToSpeaker])
         try audio.setActive(true)
         // A new engine after the session is active always matches the current microphone format.
         let fresh = AVAudioEngine(), input = fresh.inputNode, feed = self.feed, meter = self.meter
+        // The front microphone can favour what is in front of the screen, which is the driver. The bottom one, iOS's choice, hears the car's speakers just as well.
+        var aim = ["front", "cardioid"]
+        #if DEVTOOLS
+        if DevTools.mic.contains("-") { aim = DevTools.mic.split(separator: "-").map(String.init) }
+        #endif
+        if let port = audio.availableInputs?.first(where: { $0.portType == .builtInMic }), let source = port.dataSources?.first(where: { $0.dataSourceName.lowercased() == aim[0] }) {
+            if let shape = source.supportedPolarPatterns?.first(where: { $0.rawValue.lowercased().contains(aim[1]) }) { try? source.setPreferredPolarPattern(shape) }
+            try? port.setPreferredDataSource(source); try? audio.setPreferredInput(port)
+        }
+        if cancel { try input.setVoiceProcessingEnabled(true) }
+        log.notice("state microphone \(mode.rawValue, privacy: .public) cancel \(cancel), in \(audio.currentRoute.inputs.map { $0.portType.rawValue + " " + ($0.selectedDataSource?.dataSourceName ?? "-") }.joined(), privacy: .public), out \(audio.currentRoute.outputs.map(\.portType.rawValue).joined(), privacy: .public)")
         guard audio.isInputAvailable, input.inputFormat(forBus: 0).sampleRate > 0 else { throw URLError(.unknown) }
         input.installTap(onBus: 0, bufferSize: 4096, format: nil) { live, _ in
             #if DEVTOOLS
@@ -182,10 +197,15 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             let buffer = live
             #endif
             if let ears = feed.ears { ears.accept(buffer) } else if let request = feed.request { request.append(buffer) } else { return }
-            if feed.metering { let level = buffer.loudness; DispatchQueue.main.async { meter.target = level } }
+            if feed.metering { let level = buffer.loudness; DispatchQueue.main.async { meter.hear(level) } }
         }
         fresh.prepare(); try fresh.start(); engine = fresh
     }
+    #if DEVTOOLS
+    func saveTape(_ path: String) { ears?.save(path) }
+    func saveClip(_ path: String) { ears?.clip { try? $0?.write(to: URL(fileURLWithPath: path)) } }
+    func restartMicrophone() { stopListening(); stopMicrophone(); idle() }
+    #endif
     private var ears: Ears?
     /// The speech model loads in the background; until then, or without it, Apple's recogniser listens.
     private func loadEars() {
@@ -206,7 +226,8 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 self.heard(text)
                 // The model has the whole sentence once the speaker pauses, so there is less to wait for.
                 if mine == self.session, paused, self.state == .listening {
-                    if self.command.isEmpty { self.ears?.forget() } else { self.waitForSilence(self.unfinished ? 2 : 0.8) }
+                    if self.quieting { return }
+                    if self.command.isEmpty { self.ears?.forget() } else { self.waitForSilence(self.unfinished ? 3.2 : Self.patient ? 1.5 : 0.8); self.hearBetter(text) }
                 }
             }
             feed.ears = ears; return
@@ -249,7 +270,28 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
             if mine == self.session && [.waiting, .listening, .blocked].contains(self.state) { self.idle() }
         }
     }
+    private static let enough = try! NSRegularExpression(pattern: "\\b(stop|wait|hold on|hang on|never ?mind|shut up|be quiet|that's enough|stop talking)\\b", options: .caseInsensitive)
     private func heard(_ text: String) {
+        // During an answer, only a cut-in matters. "Hey Claude" always interrupts — Claude never says it, so it's safe
+        // even over its own voice; while researching in silence, a plain sentence works too. Everything else is ignored.
+        if state == .thinking || state == .speaking {
+            let here = NSRange(text.startIndex..., in: text)
+            if wake.firstMatch(in: text, range: here) != nil { lastHeard = Date(); return cutIn(with: text) }
+            // Plain words that mean "stop talking", unless Claude is just saying them itself.
+            if state == .speaking || spoken, let hit = Self.enough.firstMatch(in: text, range: here), let r = Range(hit.range, in: text) {
+                let word = Self.plain(String(text[r])), own = " " + Self.plain((playing?.text ?? "") + " " + answer) + " "
+                if !own.contains(" " + word + " ") {
+                    lastHeard = Date(); log.notice("state told to stop: \(word, privacy: .public)")
+                    if ["wait", "hold on", "hang on"].contains(word) { return cutIn(with: "") }   // they have something to add
+                    stopAnswer(); offered = []; return idle()
+                }
+            }
+            if state == .thinking, playing == nil, line.isEmpty, !spoken {
+                let said = Self.plain(text), qp = current.map { Self.plain($0.question) } ?? ""
+                if said.split(separator: " ").count >= 2, !said.isEmpty, !qp.contains(said) { lastHeard = Date(); return cutIn(with: text) }
+            }
+            return
+        }
         lastHeard = Date()
         let all = NSRange(text.startIndex..., in: text)
         if state == .waiting, call().ringing, let last = text.lowercased().split(separator: " ").suffix(4).map(String.init).joined(separator: " ") as String?,
@@ -266,10 +308,10 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 }
                 return
             }
-            armed = true; ears?.arm(); heardText = ""; answer = ""; state = .listening; waitForSilence(6)
-            AudioServicesPlaySystemSound(1113)   // a chime, since Maps may be covering this app
+            armed = true; ears?.arm(); heardText = ""; answer = ""; chime = true; state = .listening; waitForSilence(6)   // a chime, since Maps may be covering this app
         }
         guard state == .listening else { return }
+        if quieting { held = text; return }
         var spoken = text
         if let hit = wake.matches(in: text, range: all).last, let range = Range(hit.range, in: text) {
             spoken = String(text[range.upperBound...]); replyOnly = false
@@ -280,24 +322,66 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         }
         guard !spoken.isEmpty, spoken != command else { return }
         if isEcho(spoken) { log.notice("state ignored its own voice"); return }
-        command = spoken; heardText = spoken
+        command = spoken; heardText = spoken; stretched = 0
         // Wait longer when the sentence clearly isn't finished, so a pause for thought doesn't cut the question off.
-        waitForSilence(unfinished ? 2.8 : 1.6)
+        waitForSilence(unfinished ? 3.8 : Self.patient ? 2.8 : 2.1)
     }
-    private var unfinished: Bool {
-        let last = command.lowercased().trimmingCharacters(in: .punctuationCharacters).split(separator: " ").last.map(String.init) ?? ""
-        let open: Set = ["the", "a", "an", "to", "for", "and", "or", "in", "on", "at", "of", "with", "me", "my", "is", "are", "find", "near", "um", "uh", "like", "so", "can", "you"]
+    private var stretched = 0
+    /// From the settings page: some people think out loud and need longer pauses.
+    static var patient: Bool { UserDefaults.standard.bool(forKey: "patient") }
+    private var unfinished: Bool { Self.open(command) }
+    private static func open(_ said: String) -> Bool {
+        let last = said.lowercased().trimmingCharacters(in: .punctuationCharacters).split(separator: " ").last.map(String.init) ?? ""
+        let open: Set = ["the", "a", "an", "to", "for", "and", "or", "in", "on", "at", "of", "with", "me", "my", "is", "are", "find", "near", "um", "uh", "like", "so", "can", "you",
+                         "play", "that", "this", "some", "by", "from", "about", "i", "was", "it", "what", "how", "if", "but", "because", "which", "who", "where", "when", "any", "one", "called", "named", "something", "hey", "claude",
+                         "between", "difference", "than", "into", "around", "their", "your", "our", "his", "her", "what's", "who's", "where's", "how's", "do", "does", "did", "will", "would", "could", "should", "have", "has"]
         return open.contains(last)
     }
     private func waitForSilence(_ seconds: Double) {
         pause?.invalidate()
         pause = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
+            // The words on screen trail the voice. While the microphone still hears someone, they aren't done.
+            if Date().timeIntervalSince(self.meter.lastLoud) < 0.8, self.stretched < 8 { self.stretched += 1; self.log.notice("state still talking, waiting"); return self.waitForSilence(0.8) }
             self.finishCommand()
         }
     }
 
+    private var better: String?, betterAsked: Date?, betterTurn = 0, betterFor = ""   // betterFor: the words on screen when it was asked
+    /// The phone's own small model finds "Hey Claude" and the end of the sentence. A larger one online then hears that sentence again, because it gets names right.
+    /// Only the request itself is sent, never what is said without the wake word.
+    private func hearBetter(_ local: String) {
+        betterTurn += 1; better = nil; betterAsked = nil
+        guard !replyOnly, !call().on, let ears else { return }
+        let turn = betterTurn, mine = session, called = wake.firstMatch(in: local, range: NSRange(local.startIndex..., in: local)) != nil
+        betterAsked = Date(); betterFor = command
+        ears.clip { sound in
+            guard let sound else { return DispatchQueue.main.async { if turn == self.betterTurn { self.better = "" } } }
+            Task { @MainActor in
+                let reply = await Brain.post("/hear", ["audio": sound.base64EncodedString()], wait: 3).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                guard turn == self.betterTurn, mine == self.session else { return }
+                var text = (reply?["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                if let hit = self.wake.matches(in: text, range: NSRange(text.startIndex..., in: text)).last, let r = Range(hit.range, in: text) { text = String(text[r.upperBound...]) }
+                else if called { text = "" }   // it lost the wake word, so there is no telling where the request starts
+                self.better = text
+            }
+        }
+    }
+
+    /// "No, that's fine. Do you know if ..." is a long reply, but clearly one to Claude. Its own [[ignore]] still catches talk between passengers.
+    private static func forClaude(_ t: String) -> Bool {
+        t.range(of: "^\\W*(yes|yeah|yep|sure|ok|okay|no|nope|nah|actually|can you|could you|will you|would you|do you|what|where|when|who|how|is there|are there|play|find|call|text|tell|show|navigate|take me)\\b", options: [.regularExpression, .caseInsensitive]) != nil
+    }
     /// After Claude asks something, only a short reply counts without the wake word. Longer talk is meant for someone else.
     private func finishCommand() {
+        // The larger model's text usually arrives during the pause above. Give it a moment more, never longer.
+        if let asked = betterAsked, better == nil, !command.isEmpty, command == betterFor, Date().timeIntervalSince(asked) < 1.2 {
+            let mine = session
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { if mine == self.session, self.state == .listening { self.finishCommand() } }
+            return
+        }
+        if let text = better, !text.isEmpty, !command.isEmpty, command == betterFor { log.notice("state heard online: \(text, privacy: .private), here: \(self.command, privacy: .private)"); command = text; heardText = text }
+        betterAsked = nil; better = nil
+        if ["claude", "hey claude"].contains(Self.plain(command)) { return beginCommand(6) }   // called by name twice: they are still about to ask
         let words = command.split(separator: " ").count
         if !offered.isEmpty {   // "Want me to read it?" is answered here, so Claude gets a whole request
             let message = offered; offered = []
@@ -307,7 +391,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 return idle()
             }
         }
-        if words == 0 || replyOnly && words > 7 { idle() } else { send(command, reply: replyOnly) }
+        if words == 0 || replyOnly && words > 7 && !Self.forClaude(command) { idle() } else { send(command, reply: replyOnly) }
     }
 
     // MARK: Taking turns
@@ -355,6 +439,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
                 let ask = self.ready.removeFirst(); self.stopListening(); ask.away = false; self.current = ask
                 self.heardText = ask.question; self.line = ask.kept; ask.kept = []; self.state = .speaking
                 AudioServicesPlaySystemSound(1113); self.next()
+                self.watchForCutIn()   // an answer that comes back later must be as easy to interrupt as any other
             } else { self.offerTexts() }
         }
     }
@@ -382,11 +467,68 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         send(which.count == 1 && which[0].app == nil ? "Read me the newest text in my inbox, from \(which[0].from), then ask if I want to reply." : "Read me my newest messages, oldest first: \(list).",
              shown: which.count == 1 ? "Read my message" : "Read my messages", label: which.count == 1 ? "Reading your message" : "Reading your messages")
     }
-    /// Music on the main phone waits while the driver and Claude talk.
+    /// Music on the main phone stops while anyone is talking, but a long research pause lets it play again
+    /// instead of killing it for the whole wait.
+    private var hushTimer: Timer?
+    private func hushMusic(_ on: Bool) {
+        guard !call().on else { return }
+        Task { _ = await Brain.post("/music", ["do": on ? "hush" : "unhush"], wait: 5) }
+    }
+    /// A video or audiobook on this phone talks too. Until it is quiet, its words would be taken for the driver's, so they are thrown away
+    /// and the chime comes only once the driver can speak.
+    private var quieting = false, chime = false, held: String?
+    private func hushThenListen() {
+        let wanted = chime; chime = false
+        guard !call().on else { if wanted { AudioServicesPlaySystemSound(1113) }; return }
+        quieting = true; held = nil
+        Task { @MainActor in
+            let reply = await Brain.post("/music", ["do": "hush"], wait: 3).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let talked = reply?["paused"] as? String
+            if talked != nil { try? await Task.sleep(nanoseconds: 500_000_000) }   // Bluetooth speakers lag behind
+            guard self.quieting else { return }
+            self.quieting = false
+            guard self.state == .listening, self.armed else { return }
+            if talked != nil {
+                self.command = ""; self.heardText = ""; self.listen(); self.waitForSilence(6); AudioServicesPlaySystemSound(1113)
+                self.log.notice("state quiet now, listening afresh")
+            } else {
+                if wanted { AudioServicesPlaySystemSound(1113) }
+                if let text = self.held { self.heard(text) }
+            }
+        }
+    }
     private func settle(from old: CarState) {
-        let talking: (CarState) -> Bool = { [.listening, .thinking, .speaking].contains($0) }
-        if talking(state) != talking(old), !call().on { let on = talking(state); Task { _ = await Brain.post("/music", ["do": on ? "hush" : "unhush"], wait: 5) } }
+        hushTimer?.invalidate(); hushTimer = nil; quieting = false
+        switch state {
+        case .listening:
+            hushThenListen()
+            Task { _ = await Brain.post("/music", ["do": "stop-starting"], wait: 5) }   // a video still being opened is given up at once
+        case .speaking: hushMusic(true)
+        case .thinking:
+            hushMusic(true)
+            // Still researching after a beat? Give the music back rather than leave it dead through a slow web lookup.
+            hushTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { _ in
+                if self.state == .thinking { self.hushMusic(false) }
+            }
+        default: hushMusic(false)
+        }
         if state == .waiting, !ready.isEmpty || !announced { check() }
+    }
+    /// While Claude is researching (and not yet speaking, so there's no echo of its own voice), keep an ear open.
+    private func watchForCutIn() {
+        let mine = session
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {   // let the driver's own last words die away first
+            guard mine == self.session, [.thinking, .speaking].contains(self.state) else { return }
+            self.listen()   // stays live through the whole answer, so "Hey Claude" can interrupt even while Claude speaks
+        }
+    }
+    /// The driver starts talking over a slow answer: drop this question and listen to what they're adding. The brain keeps the earlier context.
+    private func cutIn(with text: String) {
+        log.notice("state driver cut in")
+        stopAnswer(); offered = []
+        armed = true; replyOnly = false; command = ""; answer = ""
+        chime = true; state = .listening
+        listen(); if !text.isEmpty { heard(text) }; if command.isEmpty { waitForSilence(6) }
     }
     /// A turn is close: Claude pauses for it and carries on afterwards. Returns NO when the driver is speaking, who shouldn't be talked over.
     func makeRoom(_ seconds: Double) -> Bool {
@@ -403,12 +545,16 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     // MARK: Asking and answering
 
+    private static func wantsSound(_ t: String) -> Bool { t.range(of: "\\b(play|put on|shuffle|listen(ing)? to|resume)\\b", options: [.regularExpression, .caseInsensitive]) != nil }
     /// Shown while Claude reads private messages aloud.
     var label: String? { current?.label }
     func send(_ text: String, reply: Bool = false, shown: String? = nil, label: String? = nil) {
         stopListening(); stopAnswer(); offered = []
         armed = false; heardText = shown ?? text; answer = ""
-        let ask = Ask(shown ?? text), info = Bundle.main.infoDictionary ?? [:]; ask.label = label; current = ask; state = .thinking
+        // "Playing your DJ" is worth nothing once they have asked for something else to play.
+        if Self.wantsSound(text) { ready.removeAll { Self.wantsSound($0.question) } }
+        let ask = Ask(shown ?? text), info = Bundle.main.infoDictionary ?? [:]; ask.label = label; current = ask; spoken = false; state = .thinking
+        watchForCutIn()
         guard let url = URL(string: (info["BrainURL"] as? String ?? "") + "/ask") else { return }
         var r = URLRequest(url: url, timeoutInterval: 100); r.httpMethod = "POST"
         r.setValue("Bearer \(info["BrainToken"] as? String ?? "")", forHTTPHeaderField: "Authorization")
@@ -475,12 +621,12 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         playing = nil
         guard !line.isEmpty else {
             // Listen without the wake word only when Claude just asked something. Otherwise it answers talk meant for others.
-            guard current?.done ?? true else { state = .thinking; return }
+            guard current?.done ?? true else { state = .thinking; answer = "Still looking it up"; return }
             player = nil; current = nil; let last = answer
             if last.hasSuffix("?") { let kept = offered; asked = last; beginCommand(7, replyOnly: true); offered = kept; answer = last } else { offered = []; idle() }
             return
         }
-        let item = line.removeFirst(); playing = item
+        let item = line.removeFirst(); playing = item; spoken = true
         state = .speaking; answer = item.text
         if let audio = item.audio, let p = try? AVAudioPlayer(data: audio) {
             player = p; p.delegate = self; p.isMeteringEnabled = true
@@ -495,11 +641,21 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
 
     // MARK: Driving
 
+    /// "the number for the nearby Papa John's" -> "papa johns". Nil when it isn't about a place around here.
+    static func place(in text: String) -> String? {
+        let said = text.lowercased().replacingOccurrences(of: "’", with: "'")
+        guard said.range(of: "\\b(near ?by|near me|nearest|closest|close by|around here|in the area|phone number|number (for|of|to))\\b", options: .regularExpression) != nil else { return nil }
+        let small: Set = ["can", "could", "would", "will", "you", "find", "me", "get", "give", "tell", "show", "search", "look", "up", "the", "a", "an", "any", "some", "for", "of", "to", "please", "phone", "number", "what", "what's",
+                          "where", "where's", "which", "who", "is", "are", "there", "other", "another", "else", "nearby", "near", "by", "here", "around", "nearest", "closest", "close", "in", "area", "that", "this", "i", "need", "want",
+                          "do", "know", "have", "open", "right", "now", "and", "good", "best", "shops", "places", "place", "hey", "claude", "my", "one", "ones", "it", "call"]
+        let words = said.components(separatedBy: CharacterSet(charactersIn: " ,.?!")).filter { !$0.isEmpty && !small.contains($0) }
+        return words.isEmpty || words.count > 5 ? nil : words.joined(separator: " ")
+    }
     /// Real places from the phone's own map, so "find gas" needs no web search.
     @MainActor private func nearby(_ text: String) async -> String? {
         let kinds = ["gas": "gas station", "fuel": "gas station", "charg": "EV charger", "coffee": "coffee", "parking": "parking", "pharmacy": "pharmacy",
                      "grocer": "grocery store", "restaurant": "restaurant", "food": "restaurant", "hotel": "hotel", "hospital": "hospital", "car wash": "car wash"]
-        guard let here = location, let kind = kinds.first(where: { text.lowercased().contains($0.key) })?.value else { return nil }
+        guard let here = location, let kind = kinds.first(where: { text.lowercased().contains($0.key) })?.value ?? Self.place(in: text) else { return nil }
         let request = MKLocalSearch.Request(); request.naturalLanguageQuery = kind; request.resultTypes = .pointOfInterest
         request.region = MKCoordinateRegion(center: here.coordinate, latitudinalMeters: 12000, longitudinalMeters: 12000)
         let search = MKLocalSearch(request: request)
@@ -508,7 +664,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
         guard let found = try? await search.start() else { log.error("nearby search failed"); return nil }
         let places = found.mapItems.compactMap { item in item.placemark.location.map { (item, $0.distance(from: here)) } }.sorted { $0.1 < $1.1 }.prefix(6)
         log.notice("nearby search found \(places.count)")
-        return places.isEmpty ? nil : places.map { String(format: "%@, %@ (%.1f miles)", $0.0.name ?? kind, $0.0.placemark.title ?? "", $0.1 / 1609) }.joined(separator: "\n")
+        return places.isEmpty ? nil : places.map { String(format: "%@, %@ (%.1f miles)%@", $0.0.name ?? kind, $0.0.placemark.title ?? "", $0.1 / 1609, $0.0.phoneNumber.map { ", phone " + $0 } ?? "") }.joined(separator: "\n")
     }
     /// Finds the place and starts directions on this screen.
     private func navigate(_ place: String, sorry: Data?) {
@@ -527,7 +683,7 @@ final class Assistant: NSObject, ObservableObject, CLLocationManagerDelegate, AV
     private func announce(_ text: String, _ audio: Data?) {
         DispatchQueue.main.async {
             if self.call().on { let late = Ask("Directions"); late.done = true; late.kept = [(text, audio)]; self.ready.append(late); return }
-            if self.state != .thinking && self.state != .speaking { self.stopListening(); self.state = .thinking }
+            if self.state != .thinking && self.state != .speaking { self.stopListening(); self.state = .thinking; self.watchForCutIn() }
             self.enqueue(text, audio)
         }
     }
@@ -579,6 +735,13 @@ private final class Feed {
 final class Meter {
     var target: CGFloat = 0, source: (() -> CGFloat?)?
     private var level: CGFloat = 0
+    /// When a voice was last in the microphone: clearly louder than the quietest the room has been (road noise included).
+    private(set) var lastLoud = Date.distantPast
+    private var floor: CGFloat = 1
+    func hear(_ v: CGFloat) {
+        target = v; floor = min(v, floor + 0.002)
+        if v > max(0.07, floor * 2.2 + 0.03) { lastLoud = Date() }
+    }
     func next() -> CGFloat {
         let v = min(1, max(0, source?() ?? target)); level += (v - level) * (v > level ? 0.45 : 0.12); return level
     }

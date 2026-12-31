@@ -3,13 +3,14 @@
 // Prints one JSON object: what the phone said is playing, and which commands the current app accepts.
 // btmusic watch : stays connected, prints a line at every change, and takes commands on standard input, one per line.
 #import <Foundation/Foundation.h>
+#import "mainphone.h"
 #import <CoreBluetooth/CoreBluetooth.h>
 #define ID(s) [CBUUID UUIDWithString:@s]
 #define SERVICE ID("89D3502B-0F36-433A-8EF4-C502AD55F8DC")
 #define COMMAND ID("9B3C81D8-57B1-4A8A-B8DF-0E56F7CA51C2")
 #define UPDATE ID("2F7CABCE-808D-411F-9A0C-BB92BA96C102")
 @interface NSObject (Classic)
-- (id)initWithQueue:(id)q options:(id)o; - (id)retrievePairedPeersWithOptions:(id)o; - (id)identifier;
+- (id)initWithQueue:(id)q options:(id)o; - (id)identifier;
 @end
 static NSArray *names;
 static BOOL watching;
@@ -83,7 +84,7 @@ int main(int n, char **v) { @autoreleasepool {
     if (!watching && ![want isEqual:@"status"] && ![names containsObject:want]) return fprintf(stderr, "btmusic status | %s\n", [names componentsJoinedByString:@" | "].UTF8String), 2;
     NSRunLoop *loop = NSRunLoop.mainRunLoop; void (^wait)(double) = ^(double s) { [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; };
     id classic = [[NSClassFromString(@"CBClassicManager") alloc] initWithQueue:nil options:@{}]; id peer = nil;
-    for (int i = 0; i < 12 && !peer; i++) { wait(0.25); peer = [[classic retrievePairedPeersWithOptions:@{}] firstObject]; }
+    for (int i = 0; i < 12 && !peer; i++) { wait(0.25); peer = mainPhone(classic); }
     Music *m = [Music new]; m.info = [NSMutableDictionary dictionary]; m.wanted = want; m.who = [peer identifier];
     if (!m.who) return puts("{\"problem\":\"no paired phone\"}"), 1;
     __unused CBCentralManager *c = [[CBCentralManager alloc] initWithDelegate:m queue:nil];

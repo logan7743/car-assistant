@@ -3,10 +3,12 @@ import QuartzCore
 /// What the block creatures have in common: arms to wave, legs to walk on, and a snore bubble.
 class BlockFigure: BuddyFigure {
     var c: Creature!
+    var bare: Bool { false }   // no hat on the creature itself
     override var eyes: CAShapeLayer? { c?.eyes }
     override func eyePath(_ look: Creature.Eyes) -> CGPath? { c?.path(look) }
     func dress(_ creature: Creature, _ k: CGFloat) {
         c = creature
+        if !bare, let hat = hat(outfit.hat, k) { creature.torso.addSublayer(hat); part("hat", [hat], "transform.translation.y") }
         let bubble = picture(16, 16) { c in
             c.setFillColor(rgb(0xBFE9F7, 0.55)); c.fillEllipse(in: CGRect(x: 1, y: 1, width: 14, height: 14)); c.setStrokeColor(rgb(0xF2FCFF, 0.9)); c.setLineWidth(0.8); c.strokeEllipse(in: CGRect(x: 1, y: 1, width: 14, height: 14))
             c.setFillColor(rgb(0xFFFFFF, 0.9)); c.fillEllipse(in: CGRect(x: 4, y: 3.6, width: 3.4, height: 2.6))
@@ -108,6 +110,7 @@ class BlockFigure: BuddyFigure {
 /// A. The plush toy on its own. Rests with squeezed eyes and opens them to look around. The whole screen is its playground.
 final class PlushBlock: BlockFigure {
     override var tall: CGFloat { 67 }
+    override var hatSize: CGFloat { 1.16 }
     override var shows: [String] { ["hide", "roam", "cartwheel", "bounce", "twirl", "dance", "nap", "butterfly", "love", "sneeze"] }
     override var beats: [String] { ["blink", "look", "wink", "tap", "shimmy", "skip"] }
     override func build() {
@@ -180,7 +183,7 @@ final class PlushBlock: BlockFigure {
             s.eye(0, .open); s.eye(0.4, .shut); s.eye(0.7, .open); s.eye(1, .shut); s.m("sy", 0.4, 1.2, 0.84); s.m("sx", 0.4, 1.2, 1.09); s.m("tilt", 0.8, 1.5, 0.17); arms(s, 0.6, 1.2, -0.6)
             let t = snore(s, 1.3, 3); s.eye(t, .wide); s.m("tilt", t, t + 0.1, 0); s.m("sy", t, t + 0.1, 0.8); s.m("sx", t, t + 0.1, 1.1); hop(s, t + 0.12, 20, 0.4); s.eye(t + 1.2, .shut); s.eye(t + 1.35, .open); s.m("fx", t + 1.2, t + 1.4, -7); s.m("fx", t + 1.7, t + 1.9, 7); s.m("fx", t + 2.1, t + 2.3, 0)
         case "butterfly":   // it follows one with its eyes, jumps for it, and ends up wearing it
-            let path: [(Double, CGFloat, CGFloat)] = [(0, -near - 60, -70), (0.7, -near - 10, -34), (1.3, -30, -76), (1.9, 0, -78), (2.5, 34, -80), (3.1, 40, -46), (3.7, 14, -84), (4.3, 0, -68)]
+            let path: [(Double, CGFloat, CGFloat)] = [(0, -near - 60, -70), (0.7, -near - 10, -34), (1.3, -30, -76), (1.9, 0, -78), (2.5, 34, -80), (3.1, 40, -46), (3.7, 14, -84), (4.3, 0, -68 - crown)]
             s.set("bx", path[0].1); s.set("by", path[0].2); s.set("bo", 1); for (a, b) in zip(path, path.dropFirst()) { s.m("bx", a.0, b.0, b.1); s.m("by", a.0, b.0, b.2) }
             s.wag("flap", 0, 4.32, 0.35, 0.09); s.m("bz", 0, 1, 0.3); s.m("bz", 2, 3, -0.3); s.m("bz", 3.6, 4.2, 0)
             s.eye(0.2, .open); s.m("fx", 0.2, 0.7, -8); s.m("tilt", 0.2, 0.7, -0.08); s.m("fx", 1.2, 1.9, 0); s.m("fy", 1.2, 1.9, -5); s.m("fx", 1.9, 2.5, 8); s.m("tilt", 1.9, 2.5, 0.1); s.eye(2.4, .wide)
@@ -214,7 +217,9 @@ final class PixelBlock: BuddyFigure {
     override var floor: CGFloat { 93 }
     override var middle: CGFloat { 30 }
     override var tall: CGFloat { 60 }
-    override var shows: [String] { (edge(1) - edge(-1) > 160 ? ["platform"] : []) + ["hide", "victory", "coin", "shades", "nap", "moonwalk", "juggle", "grow", "invaders", "love"] }
+    override var hatSize: CGFloat { 1.1 }
+    override var proud: String { "skip" }
+    override var shows: [String] { (edge(1) - edge(-1) > 160 ? ["platform"] : []) + ["hide", "victory", "coin", "shades", "nap", "moonwalk", "juggle", "grow", "invaders", "love"].filter { $0 != "shades" || outfit.glasses == .none } }
     override var beats: [String] { ["blink", "look", "wink", "tap", "skip"] }
 
     override func build() {
@@ -228,20 +233,22 @@ final class PixelBlock: BuddyFigure {
         let c = CGContext(data: nil, width: 30, height: 30, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.translateBy(x: 0, y: 30); c.scaleBy(x: 1, y: -1)
         func box(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ color: UInt) { c.setFillColor(rgb(color)); c.fill(CGRect(x: x, y: y, width: w, height: h)) }
-        let base: UInt = 0xEB6A45, light: UInt = 0xFF9670, dark: UInt = 0xBF4528, ink: UInt = 0x1C1210
+        let dye = Dye.of(outfit.color).pixel, base = dye[0], light = dye[1], dark = dye[2], ink: UInt = 0x1C1210
         let floor = 28 - f.hop, x = 5 + f.lean, y = 10 + f.sink - f.hop, h = 14, mid = y + 6
         for i in 0..<4 { let lx = 6 + i * 5, top = y + h, long = floor - top - f.legs[i]; if long > 0 { box(lx, top, 3, long, base); box(lx + 2, top, 1, long, dark); box(lx, top + long - 1, 3, 1, dark) } }
         for (ax, up, inner) in [(x - 3, f.left, x - 1), (x + 20, f.right, x + 20)] {   // a raised arm keeps its inner column against the body
             let ay = mid - up; box(ax, ay, 3, 5, base); box(ax, ay, 3, 1, light); box(ax, ay + 4, 3, 1, dark); box(inner, ay + 1, 1, 3, dark)
+            if outfit.neck == .hoodie { let sx = ax < x ? ax + 1 : ax; box(sx, ay, 2, 1, 0x8490C0); box(sx, ay + 1, 2, 3, 0x5A6596); box(sx, ay + 4, 2, 1, 0x363E6B) }   // a sleeve, and the hand sticking out
         }
         box(x + 1, y, 18, h, base); box(x, y + 1, 20, h - 2, base)
         box(x + 1, y, 18, 1, light); box(x, y + 1, 1, h - 3, light); box(x + 2, y + 2, 3, 1, light); box(x + 2, y + 3, 1, 1, light)
         box(x + 1, y + h - 1, 18, 1, dark); box(x + 19, y + 2, 1, h - 3, dark); box(x + 18, y + h - 2, 1, 1, dark)
-        if Self.winter { box(x, y + 9, 20, 2, 0x2E7D68); for q in [2, 7, 12, 17] { box(x + q, y + 9, 2, 2, 0xF6EAD0) }; if !f.back { box(x + 14, y + 11, 3, 2, 0x2E7D68); box(x + 14, y + 13, 3, 1, 0xF6EAD0) } }
+        func wear(_ cloth: PixelCloth?, _ shift: Int = 0) { guard let cloth else { return }; for (row, line) in cloth.rows.enumerated() { for (col, d) in line.enumerated() { if let color = cloth.colors[d] { box(x + cloth.x + col + shift, y + cloth.y + row, 1, 1, color) } } } }
+        let neck = PixelCloth.neck(outfit.neck); wear(neck.around); if !f.back { wear(neck.front) }
         let e = f.look, ey = y + 4 + f.gaze
         func block(_ w: Int, _ h: Int, _ up: Int) { for q in [x + 5 + e, x + 15 + e] { box(q - w / 2, ey - up, w, h, ink) } }
         func chevron(_ right: Bool) { for (row, d) in [0, 1, 2, 1, 0].enumerated() { box(right ? x + 15 - d + e : x + 3 + d + e, ey + row, 2, 1, ink) } }
-        if !f.back {
+        if !f.back, outfit.glasses == .none || outfit.glasses == .round {   // the others cover its eyes, and a squeezed eye would stick out below
             switch f.eyes {
             case .open: block(2, 4, 0)
             case .happy: chevron(false); chevron(true)
@@ -251,6 +258,8 @@ final class PixelBlock: BuddyFigure {
             case .heart: for q in [x + 3 + e, x + 12 + e] { for (row, line) in ["11011", "11111", "01110", "00100"].enumerated() { for (col, on) in line.enumerated() where on == "1" { box(q + col, ey + row, 1, 1, 0xA80F3A) } } }
             }
         }
+        if !f.back { wear(PixelCloth.glasses(outfit.glasses), e) }
+        wear(PixelCloth.hat(outfit.hat))
         if f.bubble > 0 { let r = f.bubble, bx = x + 9, by = ey + 7 - r; if r < 3 { box(bx, by, r + 1, r + 1, 0x9ADBF0) } else { box(bx + 1, by, 2, 4, 0x9ADBF0); box(bx, by + 1, 4, 2, 0x9ADBF0) }; if r > 1 { box(bx + 1, by + 1, 1, 1, 0xFFFFFF) } }
         let done = c.makeImage()!; drawn[f] = done; return done
     }
@@ -310,7 +319,7 @@ final class PixelBlock: BuddyFigure {
     /// The sprite cut into squares, each falling into place or flying off.
     private func pieces(_ s: Score, _ f: Frame, _ long: Double, _ place: (Int, Int, Double) -> (CGFloat, CGFloat, CGFloat)) {
         let whole = still(f)
-        for row in 1..<6 { for col in 0..<6 {
+        for row in (outfit.hat == .none ? 1 : 0)..<6 { for col in 0..<6 {
             guard let cut = whole.cropping(to: CGRect(x: col * 5, y: row * 5, width: 5, height: 5)) else { continue }
             let l = CALayer(), side = sprite.bounds.width / 6; l.contents = cut; l.magnificationFilter = .nearest; l.opacity = 0
             l.frame = CGRect(x: sprite.frame.minX + CGFloat(col) * side, y: sprite.frame.minY + CGFloat(row) * side, width: side, height: side); world.addSublayer(l)
@@ -416,6 +425,7 @@ final class ToyWindow: BlockFigure {
     override var floor: CGFloat { 96 }
     override var middle: CGFloat { 47 }
     override var tall: CGFloat { 93 }
+    override var bare: Bool { true }   // there is no room for a hat inside, so the machine wears it
     override var shows: [String] { ["outing", "peek", "press", "jack", "card", "channels", "shake", "waddle", "twirl", "disco", "nap", "love"] }
     override var beats: [String] { ["blink", "look", "wink", "shimmy", "knock"] }
 
@@ -477,6 +487,7 @@ final class ToyWindow: BlockFigure {
         for l in [night, sea, pink, teal, dark] { l.opacity = 0 }
         let hinge = CALayer(); hinge.position = p(41.5, -46); door.position = p(-41.5, 0); hinge.addSublayer(door)   // the door opens on the right
         [back, night, sea, pink, teal, c.pose, fog, dark, front, hinge].forEach(pose.addSublayer); hinge.zPosition = 1
+        if let hat = hat(outfit.hat, 1) { hat.position.y -= 46.5 * u; hat.zPosition = 2; pose.addSublayer(hat); part("hat", [hat], "transform.translation.y") }
         for (name, l) in [("night", night), ("sea", sea), ("pink", pink), ("teal", teal), ("dark", dark)] { part(name, [l], "opacity") }
         part("fog", [fog], "opacity"); part("door", [hinge], "transform.scale.x", 1); part("doory", [door], "transform.scale.y", 1); part("cardy", [card], "transform.translation.y"); part("cardz", [card], "transform.rotation.z"); part("cardo", [card], "opacity")
     }
@@ -518,7 +529,8 @@ final class ToyWindow: BlockFigure {
             duck(2.9, 3.1); s.m("cx", 3.1, 3.4, 10); rise(3.6, 3.85); s.eye(3.5, .wide); s.m("fx", 3.6, 3.7, 0); s.eye(4.3, .wink); duck(4.8, 5); s.m("cx", 5, 5.15, 0); s.eye(5, .happy); s.m("csy", 5.25, 5.4, 1.1); s.m("cy", 5.25, 5.5, -9, .rise); arms(s, 5.25, 5.4, 1.1); s.m("cy", 5.5, 5.65, 0, .fall); s.m("csy", 5.65, 5.73, 0.82); s.m("csy", 5.73, 6, 1, .over); arms(s, 5.7, 5.95, 0)
         case "jack":   // out of the top
             s.eye(0, .open); s.m("cy", 0.1, 0.4, 16); s.m("csy", 0.1, 0.4, 0.7); s.m("sy", 0.1, 0.6, 0.76); s.m("sx", 0.1, 0.6, 1.06); s.wag("lean", 0.6, 1.1, 0.03, 0.1); s.eye(0.9, .wide)
-            s.m("sy", 0.9, 1.05, 0.56); s.m("sx", 0.9, 1.05, 1.12); s.m("csy", 1.1, 1.25, 1.75, .snap); s.m("cy", 1.1, 1.35, -56, .over); s.m("sy", 1.1, 1.3, 0.64, .over); arms(s, 1.15, 1.35, 1, .over); s.m("csy", 1.25, 1.55, 1.45); s.eye(1.45, .happy); s.wag("clean", 1.35, 2.75, 0.13, 0.2, fades: true); hearts(s, 1.4, 4, y: -78); s.m("fx", 2.2, 2.4, 6); s.m("fx", 2.7, 2.9, 0)
+            s.m("sy", 0.9, 1.05, 0.56); s.m("sx", 0.9, 1.05, 1.12); s.m("csy", 1.1, 1.25, 1.75, .snap); s.m("cy", 1.1, 1.35, -56, .over); s.m("sy", 1.1, 1.3, 0.64, .over); arms(s, 1.15, 1.35, 1, .over); s.m("csy", 1.25, 1.55, 1.45); if parts["hat"] != nil { s.m("hat", 1.05, 1.24, -86, .snap); s.m("hat", 1.25, 1.55, -64); s.m("hat", 2.9, 3.15, 0, .fall) }   // its head goes right into the hat
+            s.eye(1.45, .happy); s.wag("clean", 1.35, 2.75, 0.13, 0.2, fades: true); hearts(s, 1.4, 4, y: -78); s.m("fx", 2.2, 2.4, 6); s.m("fx", 2.7, 2.9, 0)
             s.m("cy", 2.9, 3.15, 0, .fall); s.m("csy", 2.95, 3.1, 1); arms(s, 2.95, 3.15, 0); s.m("csy", 3.12, 3.22, 0.8); s.m("csy", 3.22, 3.45, 1, .over); s.m("sy", 3.1, 3.2, 0.7); s.m("sy", 3.2, 3.55, 1, .over); s.m("sx", 3.15, 3.45, 1); s.eye(3.6, .rest)
         case "card":
             s.set("cardo", 1); s.m("cardy", 0.4, 1.1, -30); s.m("cardy", 1.1, 1.35, -27); s.wag("cardz", 1.3, 3.1, 0.09, 0.3); s.m("cardy", 3.4, 4.1, 0); s.m("aR", 0, 0.45, -1.1); s.m("aR", 0.45, 1.1, -0.35); s.wag2("aR", 1.3, 3.1, -0.35, 0.12, 0.3); s.m("aR", 3.4, 4, -1); s.m("aR", 4, 4.4, 0); s.m("aRx", 0, 0.45, 6); s.m("aRx", 3.4, 4.2, 0)
@@ -553,13 +565,17 @@ final class LittleDriver: BlockFigure {
     private var wheels: [CALayer] = [], wheel: CALayer!
     override var floor: CGFloat { 91 }
     override var middle: CGFloat { 28 }
-    override var tall: CGFloat { 64 }
+    /// The door would hide what it wears round its neck, so then it sits on a cushion.
+    private var cushion: CGFloat { outfit.neck == .none ? 0 : 5 }
+    private var low: CGFloat { 0.32 - cushion / 50 }   // squeezed this far, only a hat shows over the door
+    override var tall: CGFloat { 64 + cushion }
+    override var hatSize: CGFloat { 0.87 }
     override var shows: [String] { ["trip", "wheelie", "bunny", "lowrider", "uturn", "eject", "burnout", "duck", "nap", "lap"] }
     override var beats: [String] { ["blink", "look", "wink", "shimmy", "rev"] }
     override func build() {
         let car = CALayer(); car.position = p(0, -10); car.sublayerTransform = CATransform3DMakeTranslation(0, 10 * u, 0)   // turns around the axles; children are measured from the road
         let seat = CALayer(); seat.position = car.position; seat.sublayerTransform = car.sublayerTransform   // moves with the car, but can step out in front of it
-        dress(Creature(self, scale: 0.87, skin: .vinyl, happy: false), 0.87); c.pose.position = p(-12, -13)
+        dress(Creature(self, scale: 0.87, skin: .vinyl, happy: false), 0.87); c.pose.position = p(-12, -13 - cushion)
         let shell = picture(96, 60) { c in
             let b = CGMutablePath()   // low tub: tail on the left, bonnet on the right
             b.move(to: CGPoint(x: 10, y: 22)); b.addLine(to: CGPoint(x: 64, y: 22)); b.addCurve(to: CGPoint(x: 90, y: 34), control1: CGPoint(x: 76, y: 22), control2: CGPoint(x: 89, y: 24))
@@ -614,19 +630,19 @@ final class LittleDriver: BlockFigure {
         let x: CGFloat = front ? -24 : 25, y: CGFloat = -9.5; s.m("lean", from, to, a, ease); s.m("px", from, to, x - (x * cos(a) - y * sin(a)), ease); s.m("py", from, to, y - (x * sin(a) + y * cos(a)), ease)
     }
     private var beside: CGFloat { min(0, max(-24, edge(-1) + 52)) }   // where it stands next to the car
-    private func out(_ s: Score, _ t: Double) -> Double { s.m("by", t + 0.18, t + 0.3, 3); s.m("by", t + 0.3, t + 0.6, 0, .over); return vault(s, t, x: beside, y: 13, peak: -18, air: 0.6, size: 1.08, front: true) }
+    private func out(_ s: Score, _ t: Double) -> Double { s.m("by", t + 0.18, t + 0.3, 3); s.m("by", t + 0.3, t + 0.6, 0, .over); return vault(s, t, x: beside, y: 13 + cushion, peak: -18, air: 0.6, size: 1.08, front: true) }
     private func getIn(_ s: Score, _ t: Double) -> Double { let e = vault(s, t, x: 0, y: 0, peak: -20, air: 0.6, front: false); s.m("by", e - 0.4, e - 0.3, 5, .rise); s.m("by", e - 0.3, e, 0, .over); return e }
     override func perform(_ move: String, _ s: Score) {
         if beat(move, s) { if move == "look" { s.wag("steer", 0, 2.4, 0.7, 0.8) }; return }
         switch move {
         case "enter":   // a car with nobody in it, until it stops
-            snow(s); s.set("x", off(-1)); s.set("csy", 0.32); s.eye(0, .open); drive(s, 0.1, 1.25, 7, .rise); brake(s, 1.15); smoke(s, 0.55, -30); drive(s, 1.3, 1.6, 0); parked(s, 1.62)
+            snow(s); s.set("x", off(-1)); s.set("csy", low); s.eye(0, .open); drive(s, 0.1, 1.25, 7, .rise); brake(s, 1.15); smoke(s, 0.55, -30); drive(s, 1.3, 1.6, 0); parked(s, 1.62)
             s.m("csy", 1.75, 1.95, 0.72, .over); s.m("fx", 2, 2.15, -7); s.m("fx", 2.35, 2.55, 7); s.m("fx", 2.7, 2.8, 0); s.m("csy", 2.8, 2.95, 1.25, .snap); s.m("cy", 2.8, 2.98, -14, .rise); s.eye(2.8, .happy); s.m("cy", 2.98, 3.15, 0, .fall); s.m("csy", 3.05, 3.2, 0.82); s.m("csy", 3.2, 3.4, 1, .over); s.m("by", 3.15, 3.25, 4); s.m("by", 3.25, 3.5, 0, .over)
             let t = wave(s, "L", 3.35, 3); hearts(s, 3.6, 4, x: -12, y: -64); s.eye(t, .rest)
-        case "pop": s.set("csy", 0.32); s.eye(0, .wide); s.m("csy", 0.1, 0.28, 1.2, .snap); s.m("cy", 0.1, 0.28, -10, .rise); s.m("cy", 0.28, 0.44, 0, .fall); s.m("csy", 0.44, 0.7, 1, .over); s.m("by", 0.42, 0.5, 4); s.m("by", 0.5, 0.8, 0, .over); s.eye(0.5, .happy); s.eye(1, .rest)
+        case "pop": s.set("csy", low); s.eye(0, .wide); s.m("csy", 0.1, 0.28, 1.2, .snap); s.m("cy", 0.1, 0.28, -10, .rise); s.m("cy", 0.28, 0.44, 0, .fall); s.m("csy", 0.44, 0.7, 1, .over); s.m("by", 0.42, 0.5, 4); s.m("by", 0.5, 0.8, 0, .over); s.eye(0.5, .happy); s.eye(1, .rest)
         case "exit": s.eye(0, .happy); let t = wave(s, "L", 0, 1); s.m("dive", t - 0.2, t, -0.05); drive(s, t - 0.1, t + 0.15, -5); smoke(s, t, -5, 4); s.m("tilt", t + 0.1, t + 0.4, -0.12); drive(s, t + 0.15, t + 1.1, off(1), .fall); s.stays = true
         case "trip":   // out and about on foot, into the car, away on the right, home from the left, and out to say hello
-            s.eye(0, .happy); var t = out(s, 0.1); s.eye(t, .open); t = walk(s, t, max(beside - 26, edge(-1) + 40), by: "cx", "cy", base: 13); s.eye(t, .wide); t += 0.35; s.eye(t, .happy); t = walk(s, t, beside, by: "cx", "cy", base: 13, speed: 80)
+            s.eye(0, .happy); var t = out(s, 0.1); s.eye(t, .open); t = walk(s, t, max(beside - 26, edge(-1) + 40), by: "cx", "cy", base: 13 + cushion); s.eye(t, .wide); t += 0.35; s.eye(t, .happy); t = walk(s, t, beside, by: "cx", "cy", base: 13 + cushion, speed: 80)
             t = getIn(s, t); t = wave(s, "L", t, 2); rev(s, t); s.eye(t, .open); s.m("dive", t + 0.3, t + 0.5, -0.05); drive(s, t + 0.3, t + 0.55, -5); s.m("tilt", t + 0.5, t + 0.8, -0.12); drive(s, t + 0.55, t + 1.75, off(1), .fall); smoke(s, t + 0.6, 6, 4); t += 1.8
             appear(s, t + 0.5, -1); s.eye(t + 0.5, .happy); s.m("tilt", t + 0.5, t + 0.55, 0); s.m("dive", t + 0.5, t + 0.55, 0); drive(s, t + 0.6, t + 1.9, 6, .rise); brake(s, t + 1.8); drive(s, t + 1.95, t + 2.25, 0); parked(s, t + 2.27)
             t = out(s, t + 2.4); s.eye(t, .open); s.m("tilt", t, t + 0.2, 0.1); t = wave(s, "L", t, 3); s.eye(t - 0.8, .happy); hearts(s, t - 0.9, 4, x: -12 + beside, y: -56); s.m("tilt", t - 0.2, t, 0); t = getIn(s, t + 0.2); s.eye(t, .rest); s.length = t
@@ -647,7 +663,7 @@ final class LittleDriver: BlockFigure {
             s.eye(0, .open); s.m("csy", 0, 0.4, 0.62); s.m("by", 0, 0.4, 3); s.wag("dive", 0.1, 0.4, 0.02, 0.05); s.eye(0.4, .wide); let high = min(sky - 2, 48); s.m("csy", 0.4, 0.52, 1.2, .snap); s.m("cy", 0.4, 0.85, -high, .rise); s.m("by", 0.4, 0.55, -2); s.m("by", 0.55, 0.8, 0); arms(s, 0.42, 0.6, 1.2, .snap); s.m("csy", 0.6, 0.8, 1); s.m("clean", 0.6, 1.2, 2 * .pi); s.eye(0.9, .happy); s.m("cy", 0.95, 1.35, 0, .fall); s.jump("clean", 1.36, 0)
             s.m("csy", 1.35, 1.43, 0.7); s.m("csy", 1.43, 1.75, 1, .over); s.m("by", 1.35, 1.43, 6); s.m("by", 1.43, 1.8, 0, .over); arms(s, 1.35, 1.7, 0); puffs(s, 1.4, x: 0, spread: 44); s.wag("tilt", 1.8, 2.6, 0.1, 0.13, fades: true); hearts(s, 1.6, 3, x: -12, y: -62)
         case "duck":   // nobody here
-            s.eye(0, .open); s.m("cy", 0, 0.12, -4); s.m("cy", 0.12, 0.35, 0); s.m("csy", 0.12, 0.35, 0.32); s.m("csy", 1, 1.25, 0.72, .over); s.m("fx", 1.3, 1.45, -7); s.m("fx", 1.75, 1.95, 7); s.eye(2.1, .wide); s.m("csy", 2.25, 2.4, 0.32); s.m("fx", 2.4, 2.45, 0); s.eye(2.5, .happy); s.m("csy", 3, 3.15, 1.25, .snap); s.m("cy", 3, 3.2, -15, .rise); arm(s, "L", 3, 3.15, 1.2, .over); s.m("cy", 3.2, 3.38, 0, .fall); s.m("csy", 3.3, 3.42, 0.8); s.m("csy", 3.42, 3.7, 1, .over); s.m("by", 3.38, 3.46, 5); s.m("by", 3.46, 3.8, 0, .over); arm(s, "L", 3.6, 3.85, 0); hearts(s, 3.1, 4, x: -12, y: -62)
+            s.eye(0, .open); s.m("cy", 0, 0.12, -4); s.m("cy", 0.12, 0.35, 0); s.m("csy", 0.12, 0.35, low); s.m("csy", 1, 1.25, 0.72, .over); s.m("fx", 1.3, 1.45, -7); s.m("fx", 1.75, 1.95, 7); s.eye(2.1, .wide); s.m("csy", 2.25, 2.4, low); s.m("fx", 2.4, 2.45, 0); s.eye(2.5, .happy); s.m("csy", 3, 3.15, 1.25, .snap); s.m("cy", 3, 3.2, -15, .rise); arm(s, "L", 3, 3.15, 1.2, .over); s.m("cy", 3.2, 3.38, 0, .fall); s.m("csy", 3.3, 3.42, 0.8); s.m("csy", 3.42, 3.7, 1, .over); s.m("by", 3.38, 3.46, 5); s.m("by", 3.46, 3.8, 0, .over); arm(s, "L", 3.6, 3.85, 0); hearts(s, 3.1, 4, x: -12, y: -62)
         case "nap": s.eye(0.2, .shut); s.eye(0.5, .open); s.eye(0.9, .shut); s.m("tilt", 0.9, 1.5, 0.14); s.m("cy", 0.9, 1.5, 3); let t = snore(s, 1.5, 3); s.eye(t, .wide); s.m("tilt", t, t + 0.1, 0); s.m("cy", t, t + 0.18, -13, .rise); s.m("cy", t + 0.18, t + 0.36, 0, .fall); s.m("by", t + 0.36, t + 0.44, 5); s.m("by", t + 0.44, t + 0.8, 0, .over); s.m("fx", t + 0.6, t + 0.75, -7); s.m("fx", t + 1.1, t + 1.3, 7); s.m("fx", t + 1.6, t + 1.75, 0)
         case "rev": s.eye(0, .happy); rev(s, 0); s.m("csy", 0, 0.25, 1.06); s.m("csy", 0.5, 0.7, 1); s.eye(0.9, .rest)
         case "hello": s.eye(0, .open); s.m("tilt", 0, 0.2, 0.12); let t = wave(s, "L", 0, 4); s.eye(0.5, .happy); s.m("tilt", t - 0.2, t, 0); hop(s, t, 11, 0.36); hearts(s, 0.6, 3, x: -12, y: -62)
@@ -655,5 +671,68 @@ final class LittleDriver: BlockFigure {
         case "message": s.eye(0, .wide); s.m("csy", 0, 0.12, 0.8); s.m("csy", 0.12, 0.3, 1.15, .over); s.m("cy", 0.12, 0.3, -12, .rise); s.m("cy", 0.3, 0.46, 0, .fall); s.m("csy", 0.46, 0.8, 1); s.m("by", 0.46, 0.54, 4); s.m("by", 0.54, 0.9, 0, .over); s.m("fx", 0.6, 0.8, 7); s.m("fy", 0.6, 0.8, -4); arm(s, "L", 0.6, 0.8, 1.1, .over); s.m("fx", 1.8, 2, 0); s.m("fy", 1.8, 2, 0); arm(s, "L", 1.8, 2.05, 0)
         default: s.eye(0, .happy); s.wag("tilt", 0, 1, 0.13, 0.1, fades: true); s.wag("dive", 0, 0.8, 0.04, 0.1, fades: true); arm(s, "L", 0, 0.2, 1); arm(s, "L", 0.7, 0.95, 0); hearts(s, 0.1, 2, x: -12, y: -62); hop(s, 0.3, 7, 0.26, soft: 0.5)
         }
+    }
+}
+
+/// The plush one with headphones on, for the now-playing view: it leans in over an edge of the glass to listen.
+/// It rests up and showing, so every move ends there; `in` starts below the edge and `out` ends there.
+/// Nothing here uses the timer: the bobbing is a repeating animation, so between changes the app does no work for it.
+final class Listener: BlockFigure {
+    override var bare: Bool { true }   // the headphones are there already
+    static let edge: CGFloat = 22   // how high above its feet the glass ends: just under the eyes
+    var playing = false
+    var angle: CGFloat = 0   // how far its holder has turned it from upright, so that notes can still rise straight up
+    private let hide: CGFloat = 62
+    private var look: Creature.Eyes { playing ? .happy : .open }   // eyes squeezed with pleasure while it plays, open when it stops
+    override func build() {
+        dress(Creature(self, scale: 1, skin: .felt, legs: false, happy: true), 1); pose.addSublayer(c.pose); shade.isHidden = true   // no floor here to throw a shadow on
+        let phones = picture(84, 48) { c in
+            c.translateBy(x: 42, y: 56)   // now measured like the body: from the middle of its lower edge
+            let band = CGMutablePath(); band.move(to: CGPoint(x: -33, y: -27))
+            band.addArc(tangent1End: CGPoint(x: -33, y: -51.5), tangent2End: CGPoint(x: 0, y: -51.5), radius: 12); band.addArc(tangent1End: CGPoint(x: 33, y: -51.5), tangent2End: CGPoint(x: 33, y: -27), radius: 12); band.addLine(to: CGPoint(x: 33, y: -27))
+            c.setLineCap(.round); c.addPath(band); c.setStrokeColor(rgb(0x23252E)); c.setLineWidth(4.2); c.strokePath()
+            c.addPath(band); c.setStrokeColor(rgb(0x7A7F92, 0.8)); c.setLineWidth(0.9); c.strokePath()
+            c.move(to: CGPoint(x: -11, y: -51.5)); c.addLine(to: CGPoint(x: 11, y: -51.5)); c.setStrokeColor(rgb(0x3B3E4C)); c.setLineWidth(6.4); c.strokePath()   // the pad on top
+            for side in [-1, 1] as [CGFloat] {
+                let pad = CGRect(x: side * 29.2 - 1.9, y: -40, width: 3.8, height: 22), cup = CGPath(roundedRect: CGRect(x: side * 35 - 5, y: -41.5, width: 10, height: 25), cornerWidth: 4.6, cornerHeight: 4.6, transform: nil)
+                c.setFillColor(rgb(0x23252E)); c.addPath(CGPath(roundedRect: pad, cornerWidth: 1.8, cornerHeight: 1.8, transform: nil)); c.fillPath()
+                c.setFillColor(rgb(0xF4EFE8)); c.addPath(cup); c.fillPath(); self.rim(c, cup, rgb(0x4A3A34, 0.6), -0.6, -1, 2.6)
+                c.setFillColor(rgb(0x7FD6F0)); c.fillEllipse(in: CGRect(x: side * 35 - 1.6, y: -30.6, width: 3.2, height: 3.2))
+            }
+        }
+        phones.position = p(0, -32); c.torso.addSublayer(phones)   // on the torso, so they tilt and breathe with the head
+    }
+    override func perform(_ move: String, _ s: Score) {
+        switch move {
+        case "in": c.eyes.path = c.path(look); s.set("y", hide); s.eye(0, .wide); s.m("y", 0, 0.42, -5, .snap); s.m("y", 0.42, 0.62, 0, .fall); s.eye(0.62, .open); s.m("tilt", 0.55, 0.8, 0.12, .over); s.m("tilt", 1.15, 1.4, 0); s.eye(1.2, look)
+        case "out": s.eye(0, .wide); s.m("y", 0, 0.1, -3); s.m("y", 0.1, 0.34, hide, .fall); s.stays = true
+        default: break   // "still": only the glide back to rest that any move started by surprise gets
+        }
+    }
+    /// Bobs its head from side to side for as long as the music plays, with notes floating up out of the headphones. Paused, it glides back to rest and opens its eyes.
+    func listen(_ on: Bool) {
+        guard ready else { return }
+        playing = on; play("still")   // also clears the last bobbing and its notes
+        CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }
+        c.eyes.path = c.path(look)
+        guard on else { return }
+        let long = 2.4, far: CGFloat = 0.2; loop("tilt", [0, far, -far, 0], long); loop("x", [0, 3, -3, 0], long); loop("y", [0, 2.4, 0], long / 2)   // lowest at each side, so the tilt never lifts it higher
+        world.setAffineTransform(CGAffineTransform(rotationAngle: -angle))   // the notes' own space stays upright however it leans
+        let sideways = abs(sin(angle)) > 0.7, s = Score { _ in 0 }
+        for q in [-1, 1] as [CGFloat] {   // each time an ear is tipped up, a note leaves it; from the side always the upper ear, as the lower one's would cross the face
+            let ear = sideways ? (angle > 0 ? -1 : 1) : q, at = CGPoint(x: ear * 35, y: -36).applying(CGAffineTransform(rotationAngle: -q * far)).applying(CGAffineTransform(translationX: -q * 3, y: -10)).applying(CGAffineTransform(rotationAngle: angle))
+            let out = sideways ? sin(angle) * 9 : q * 5; bit(s, .note, q < 0 ? long / 4 : long * 3 / 4, 1.7, from: (at.x, at.y), to: (at.x + out, at.y - 30), size: sideways ? 16 : 13, spin: q * 0.35)
+        }
+        for (l, a, t) in s.bits {   // a turn of the loop is the whole life of a note, wherever in it the note starts
+            let g = CAAnimationGroup(); g.animations = [a]; g.duration = long; g.repeatCount = .infinity; g.beginTime = CACurrentMediaTime() + t; g.preferredFrameRateRange = .init(minimum: 15, maximum: 30, preferred: 30); l.add(g, forKey: "bit")
+        }
+    }
+    private func loop(_ name: String, _ v: [CGFloat], _ long: Double) {
+        guard let part = parts[name] else { return }
+        let a = CAKeyframeAnimation(keyPath: part.path); a.values = v.map { $0 * scale(part) }; a.duration = long; a.repeatCount = .infinity
+        if v.count == 4 { a.keyTimes = [0, 0.25, 0.75, 1]; a.timingFunctions = [.easeOut, .easeInEaseOut, .easeIn].map { CAMediaTimingFunction(name: $0) } }   // side to side without a stop in the middle
+        else { a.timingFunctions = v.dropFirst().map { _ in CAMediaTimingFunction(name: .easeInEaseOut) } }
+        a.preferredFrameRateRange = .init(minimum: 15, maximum: 30, preferred: 30)   // a small nod needs no more
+        part.layers.forEach { $0.add(a, forKey: "loop " + name) }
     }
 }

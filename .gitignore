@@ -11,3 +11,11 @@ cli.orig.js
 NodeMobile
 spotify.json
 .env.new
+brain/voice/
+# Made while running, about whoever runs it
+contacts.json
+settings.json
+tools.json
+listening.jsonl
+heard.jsonl
+/work/

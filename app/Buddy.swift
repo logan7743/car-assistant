@@ -12,10 +12,11 @@ struct Buddy: View {
     var stage: CGSize? = nil          // the free screen; without it the character stays in its own square
     var home = CGSize.zero            // where it rests, measured from the middle of the stage
     @ObservedObject private var turn = Turn.shared
+    @ObservedObject private var closet = Closet.shared
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         ZStack {
-            if !turn.hidden { Stage(kind: turn.kind, mood: still ? .still : calm ? .calm : .playful, size: size, home: home) }
+            if !turn.hidden { Stage(kind: turn.kind, mood: still ? .still : calm ? .calm : .playful, size: size, home: home, outfit: closet.outfit) }
         }
         .frame(width: stage?.width ?? size, height: stage?.height ?? size).allowsHitTesting(!calm && !still).accessibilityHidden(true)
         .onAppear { if calm { turn.simple() } }
@@ -23,27 +24,37 @@ struct Buddy: View {
             while !calm, !still, (try? await Task.sleep(nanoseconds: 240_000_000_000)) != nil { turn.next() }
         }
     }
+    /// In front of the mirror: it stays where it is, only fidgets a little, and shows off whatever it is given to wear.
+    struct Fitting: View {
+        let size: CGFloat
+        @ObservedObject private var turn = Turn.shared
+        @ObservedObject private var closet = Closet.shared
+        @Environment(\.accessibilityReduceMotion) private var still
+        var body: some View { Stage(kind: turn.kind, mood: still ? .still : .fitting, size: size, home: .zero, outfit: closet.outfit).frame(width: size, height: size).accessibilityHidden(true) }
+    }
     /// Whose turn it is, remembered so that each drive starts with a new one. Also the way in for the rest of the app.
     final class Turn: ObservableObject {
         static let shared = Turn()
         @Published var kind: Kind { didSet { UserDefaults.standard.set(kind.rawValue, forKey: "buddy") } }
-        @Published var hidden = false   // to measure what they cost
+        /// The one the driver picked. Without one they take turns.
+        @Published var pinned: Kind? { didSet { UserDefaults.standard.set(pinned?.rawValue, forKey: "buddyPinned"); if let pinned, kind != pinned { kind = pinned } } }
+        @Published var hidden = false   // to measure what they cost, and while the wardrobe is open
         var dancing = false             // music is playing: every other performance is a dance
         fileprivate weak var host: Host?
         fileprivate var grand = true, seen = Date.distantPast
-        private init() { kind = Kind(rawValue: UserDefaults.standard.string(forKey: "buddy") ?? "") ?? .driver; next() }
-        func next() { let all = Kind.allCases; kind = all[(all.firstIndex(of: kind)! + 1) % all.count] }
-        /// The toy window and the car are too detailed to be small.
-        func simple() { if kind == .window { kind = .plush } else if kind == .driver { kind = .pixel } }
+        private init() { kind = Kind(rawValue: UserDefaults.standard.string(forKey: "buddy") ?? "") ?? .driver; pinned = Kind(rawValue: UserDefaults.standard.string(forKey: "buddyPinned") ?? ""); next() }
+        func next() { if let pinned { if kind != pinned { kind = pinned }; return }; let all = Kind.allCases; kind = all[(all.firstIndex(of: kind)! + 1) % all.count] }
+        /// The toy window and the car are too detailed to be small, unless the driver wants one of them and no other.
+        func simple() { if pinned != nil { return }; if kind == .window { kind = .plush } else if kind == .driver { kind = .pixel } }
         /// Someone just got in: the next appearance is the full entrance. Otherwise it only pops back up.
         func arrive() { grand = true }
         func react(_ what: Reaction) { host?.react(what) }
     }
 
     private struct Stage: UIViewRepresentable {
-        let kind: Kind, mood: BuddyFigure.Mood, size: CGFloat, home: CGSize
+        let kind: Kind, mood: BuddyFigure.Mood, size: CGFloat, home: CGSize, outfit: Outfit
         func makeUIView(context: Context) -> Host { Host() }
-        func updateUIView(_ view: Host, context: Context) { view.set(kind, mood, size, home) }
+        func updateUIView(_ view: Host, context: Context) { view.set(kind, mood, size, home, outfit) }
         static func dismantleUIView(_ view: Host, coordinator: ()) { view.end() }
     }
     static func figure(_ kind: Kind) -> BuddyFigure {
@@ -51,7 +62,7 @@ struct Buddy: View {
     }
     final class Host: UIView {
         private(set) var figure: BuddyFigure?
-        private var kind: Kind?, mood = BuddyFigure.Mood.still, size: CGFloat = 0, home = CGSize.zero
+        private var kind: Kind?, mood = BuddyFigure.Mood.still, size: CGFloat = 0, home = CGSize.zero, outfit = Outfit()
         private var leaving: BuddyFigure?, swap: DispatchWorkItem?, away = UIApplication.shared.applicationState == .background
         init() {
             super.init(frame: .zero)
@@ -61,9 +72,10 @@ struct Buddy: View {
             addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         }
         required init?(coder: NSCoder) { nil }
-        fileprivate func set(_ kind: Kind, _ mood: BuddyFigure.Mood, _ size: CGFloat, _ home: CGSize) {
+        fileprivate func set(_ kind: Kind, _ mood: BuddyFigure.Mood, _ size: CGFloat, _ home: CGSize, _ outfit: Outfit) {
             let moodChanged = mood != self.mood, moved = size != self.size || home != self.home
             self.mood = mood; self.size = size; self.home = home
+            if outfit != self.outfit { self.outfit = outfit; figure?.wear(outfit); setNeedsLayout() }
             if moved { setNeedsLayout() }
             if kind != self.kind { self.kind = kind; change() } else if moodChanged { refresh() }
         }
@@ -78,7 +90,7 @@ struct Buddy: View {
         private func finishSwap() { swap?.cancel(); swap = nil; leaving?.leave(); leaving = nil }
         private func bring() {
             guard let kind else { return }
-            let new = Buddy.figure(kind); figure = new; layer.addSublayer(new.root); setNeedsLayout(); refresh()
+            let new = Buddy.figure(kind); new.wear(outfit); figure = new; layer.addSublayer(new.root); setNeedsLayout(); refresh()
         }
         fileprivate func end() { finishSwap(); figure?.stop() }
         @objc private func left() { away = true; refresh() }
@@ -86,7 +98,12 @@ struct Buddy: View {
         override func didMoveToWindow() { super.didMoveToWindow(); refresh() }
         override func layoutSubviews() {
             super.layoutSubviews()
-            figure?.lay(out: bounds, size: size, home: CGPoint(x: bounds.midX + home.width, y: bounds.midY + home.height), scale: window?.screen.scale ?? UIScreen.main.scale); refresh()
+            guard let figure else { return }
+            var size = size, middle = bounds.midY + home.height
+            if figure.crown > 0 {   // a tall hat near the top of the screen: everything gets a little smaller, with the feet where they were
+                let feet = middle + (figure.floor - 50) / 100 * size; size = min(size, (feet - 3) / (figure.tall + figure.crown) * 100); middle = feet - (figure.floor - 50) / 100 * size
+            }
+            figure.lay(out: bounds, size: size, home: CGPoint(x: bounds.midX + home.width, y: middle), scale: window?.screen.scale ?? UIScreen.main.scale); refresh()
         }
         private func refresh() {
             if swap != nil, window == nil || away || mood != .playful { finishSwap(); bring(); return }
@@ -100,9 +117,9 @@ struct Buddy: View {
             figure.start(mood)
         }
         fileprivate func react(_ what: Reaction) { if mood == .playful, window != nil, !away { figure?.react(what.rawValue) } }
-        @objc private func tapped() { react(.giggle) }
+        @objc private func tapped() { if mood == .fitting { figure?.react("giggle") } else { react(.giggle) } }
         /// Only the character itself takes touches; the map around it stays usable.
-        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { mood == .playful && figure?.touches(layer.convert(point, to: figure?.root)) == true }
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { (mood == .playful || mood == .fitting) && figure?.touches(layer.convert(point, to: figure?.root)) == true }
     }
 }
 
@@ -155,7 +172,7 @@ final class Score {
 /// Timing and lifecycle for any character. Core Animation does the drawing; a one-shot timer picks the next thing to do, and between those it rests.
 /// A character draws itself on a 100-unit square around its home and overrides `build`, `shows`, `beats` and `perform`.
 class BuddyFigure {
-    enum Mood { case still, calm, playful }
+    enum Mood { case still, calm, playful, fitting }
     struct Part { let layers: [CALayer], path: String, rest: CGFloat, gain: CGFloat }
     let root = CALayer()
     private(set) var u: CGFloat = 0, px: CGFloat = 3, mood = Mood.still, met = false
@@ -163,6 +180,14 @@ class BuddyFigure {
     private(set) var parts: [String: Part] = [:]
     private var box = CGRect.zero, home = CGPoint.zero, timer: Timer?, bag: [String] = [], nextShow = Date(), last = "", danced = false, busy = Date.distantPast, waiting: String?, images: [String: CGImage] = [:]
     var entrance = "enter"
+    private(set) var outfit = Closet.shared.outfit
+    private var stale = false
+    /// Takes effect at the next layout, because a taller hat may need more room.
+    func wear(_ new: Outfit) { if new != outfit { outfit = new; stale = u > 0 } }
+    var fronts: [CALayer] = []                // worn only at the front: gone while its back is turned
+    var hatSize: CGFloat { 1 }
+    var crown: CGFloat { outfit.hat.height * hatSize }   // how far the hat reaches above `tall`
+    var proud: String { "shimmy" }            // what it does with something new on
     var ready: Bool { u > 0 }
 
     var floor: CGFloat { 86 }                 // where it stands
@@ -183,24 +208,24 @@ class BuddyFigure {
     func reach(_ side: CGFloat) -> CGFloat { max(4, min(44, (side < 0 ? home.x : box.width - home.x) / u - 46)) }   // as far as it can stray and still be all there
     func edge(_ side: CGFloat) -> CGFloat { side * (side < 0 ? home.x : box.width - home.x) / u }
     /// Where to go for the middle to be `v` below the top of the screen, or for only the top `v` of it to show above the bottom.
-    func fromTop(_ v: CGFloat) -> CGFloat { v - (home.y / u - 50 + floor - middle) }
-    func fromBottom(_ v: CGFloat) -> CGFloat { below - 14 - v - (box.height > box.width ? 32 : 0) }   // upright, the music card is in the way
-    var sky: CGFloat { max(6, min(42, home.y / u - 50 + floor - tall - 3)) }
+    func fromTop(_ v: CGFloat) -> CGFloat { (v < 0 ? v - crown : v) - (home.y / u - 50 + floor - middle) }
+    func fromBottom(_ v: CGFloat) -> CGFloat { below - 14 - crown - v - (box.height > box.width ? 32 : 0) }   // upright, the music card is in the way
+    var sky: CGFloat { max(6, min(42, home.y / u - 50 + floor - tall - crown - 3)) }
     var above: CGFloat { -(home.y / u - 50 + floor + 24) }
-    var below: CGFloat { (box.height - home.y) / u + 50 - floor + tall + 14 }
+    var below: CGFloat { (box.height - home.y) / u + 50 - floor + tall + crown + 14 }
     static var today: () -> Date = { Date() }
     static var winter: Bool { Calendar.current.component(.month, from: today()) == 12 }
     static var late: Bool { let h = Calendar.current.component(.hour, from: today()); return h >= 22 || h < 5 }
 
     func lay(out box: CGRect, size: CGFloat, home: CGPoint, scale: CGFloat) {
         let new = size / 100
-        guard new > 0, box.width > 0, new != u || scale != px || box != self.box || home != self.home else { return }
+        guard new > 0, box.width > 0, stale || new != u || scale != px || box != self.box || home != self.home else { return }
         let m = mood; if m != .still { stop() }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         self.box = box; self.home = home
         root.bounds = CGRect(x: 0, y: 0, width: size, height: size); root.position = home
-        if new != u || scale != px {
-            u = new; px = scale; images = [:]; parts = [:]; root.sublayers?.forEach { $0.removeFromSuperlayer() }
+        if stale || new != u || scale != px {
+            stale = false; u = new; px = scale; fronts = []; images = [:]; parts = [:]; root.sublayers?.forEach { $0.removeFromSuperlayer() }
             (world, trip, lift, roll, pose) = (CALayer(), CALayer(), CALayer(), CALayer(), CALayer())
             trip.position = p(50, floor); world.position = trip.position; roll.position = p(0, -middle); pose.position = p(0, middle)
             shade = shadow(0, 0, 84, 14); trip.addSublayer(shade); trip.addSublayer(lift); lift.addSublayer(roll); roll.addSublayer(pose)
@@ -222,6 +247,7 @@ class BuddyFigure {
         if running { let fade = CATransition(); fade.type = .fade; fade.duration = 0.5; root.add(fade, forKey: kCATransition) }
         guard new != .still else { return }
         if new == .calm { breathe(after: 0); wait(.random(in: 9...16)) }
+        else if new == .fitting { met = true; run(proud) }
         else if met { breathe(after: 0); nextShow = Date() + 4; wait(2.6) }
         else { met = true; run(entrance); nextShow = Date() + .random(in: 6...7) }
     }
@@ -242,7 +268,7 @@ class BuddyFigure {
     private func wake() {
         if mood == .calm { breathe(after: 0); play("blink"); wait(.random(in: 9...16)); return }
         if let next = waiting { waiting = nil; run(next); return }
-        guard Date() >= nextShow else { let beat = beats.filter { $0 != last }.randomElement() ?? "blink"; last = beat; run(beat); return }
+        guard mood == .playful, Date() >= nextShow else { let beat = beats.filter { $0 != last }.randomElement() ?? "blink"; last = beat; run(beat); return }
         if Buddy.Turn.shared.dancing, !danced { danced = true; run("music") } else {
             danced = false
             if bag.isEmpty {   // each once before any comes back, except the big scene at the front of the list: it opens the round and returns halfway
@@ -259,7 +285,7 @@ class BuddyFigure {
         wait(long + .random(in: 1.3...2.2))
     }
     func react(_ what: String) {
-        guard mood == .playful, ready else { return }
+        guard mood == .playful || mood == .fitting, ready else { return }
         if what == "goodbye" { let long = play("goodbye"); timer?.invalidate(); let gone = play("exit", after: long); entrance = "pop"; met = false; mood = .calm
             DispatchQueue.main.asyncAfter(deadline: .now() + long + gone + 20) { [weak self] in if let self, self.mood == .calm, self.root.superlayer != nil { self.start(.playful) } }   // still here after all
         } else if Date() < busy {   // let a scene finish; a tap that would be answered much too late is forgotten
@@ -269,7 +295,7 @@ class BuddyFigure {
     func touches(_ q: CGPoint) -> Bool {
         guard ready else { return false }
         let x = trip.presentation()?.value(forKeyPath: "transform.translation.x") as? CGFloat ?? 0, y = lift.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat ?? 0
-        return CGRect(x: 8 * u + x, y: (floor - tall) * u + y, width: 84 * u, height: (tall + 4) * u).contains(q)
+        return CGRect(x: 8 * u + x, y: (floor - tall - crown) * u + y, width: 84 * u, height: (tall + crown + 4) * u).contains(q)
     }
 
     /// Plays a move and returns how long it takes. Started by surprise, it first glides from wherever it is back to where the move begins.
@@ -295,7 +321,7 @@ class BuddyFigure {
             if gap > (part.path.contains("translation") ? 0.4 : 0.01) { now.append((part, v)); settle = max(settle, name.hasSuffix("x") && gap > 20 ? min(0.7, max(0.2, Double(gap) / 150)) : 0.2) }
         }
         for part in parts.values { part.layers.forEach { $0.removeAllAnimations() } }
-        eyes?.removeAllAnimations(); world.sublayers?.forEach { $0.removeFromSuperlayer() }
+        eyes?.removeAllAnimations(); fronts.forEach { $0.removeAllAnimations() }; world.sublayers?.forEach { $0.removeFromSuperlayer() }
         for b in s.bits where b.0.superlayer == nil { world.addSublayer(b.0) }
         for (part, v) in now {
             let name = parts.first { $0.value.layers.first === part.layers.first && $0.value.path == part.path }?.key ?? ""
@@ -324,6 +350,11 @@ class BuddyFigure {
             a.fillMode = s.fill; a.isRemovedOnCompletion = !s.stays
             eyes.add(a, forKey: "\(path) \(start)")
         }
+        guard looks.contains(where: { $0.1 == .none }) else { return }
+        for l in fronts {
+            let a = CAKeyframeAnimation(keyPath: "opacity"); a.calculationMode = .discrete; a.duration = long; a.beginTime = start
+            a.values = looks.map { $0.1 == .none ? 0 : 1 }; a.keyTimes = looks.map { NSNumber(value: $0.0 / long) } + [1]; a.fillMode = s.fill; a.isRemovedOnCompletion = !s.stays; l.add(a, forKey: "front \(start)")
+        }
     }
     func breath(_ name: String, _ to: CGFloat, _ after: Double) {   // slow enough for 15 frames a second
         guard let part = parts[name] else { return }
@@ -347,7 +378,9 @@ class BuddyFigure {
     @discardableResult func land(_ s: Score, _ t: Double, _ hard: CGFloat = 1) -> Double {
         s.m("sy", t, t + 0.08, 1 - 0.27 * hard, .rise); s.m("sx", t, t + 0.08, 1 + 0.2 * hard, .rise)
         s.m("sy", t + 0.08, t + 0.24, 1 + 0.07 * hard); s.m("sx", t + 0.08, t + 0.24, 1 - 0.05 * hard)
-        s.m("sy", t + 0.24, t + 0.38, 1); s.m("sx", t + 0.24, t + 0.38, 1); return t + 0.38
+        s.m("sy", t + 0.24, t + 0.38, 1); s.m("sx", t + 0.24, t + 0.38, 1)
+        if outfit.hat.loose, parts["hat"] != nil { s.m("hat", t + 0.04, t + 0.16, -3.4 * hard, .snap); s.m("hat", t + 0.16, t + 0.32, 0, .fall) }   // it comes down a moment later than the head
+        return t + 0.38
     }
     func dash(_ s: Score, _ from: Double, _ to: Double, _ x: CGFloat, _ ease: Score.Ease = .line) {
         let side: CGFloat = x >= (s.tracks["x"]?.last?.v ?? 0) ? 1 : -1; s.m("x", from, to, x, ease); stride(s, from, to, side)
@@ -459,13 +492,17 @@ final class Creature {
     private(set) var arms: [CALayer] = [], legs: [CALayer] = []
     let body: CALayer
     private let k: CGFloat, u: CGFloat, happy: Bool
+    private static let drawn: NSCache<NSString, AnyObject> = { let c = NSCache<NSString, AnyObject>(); c.countLimit = 16; return c }()
 
     /// `pose` sits on the floor, in the middle. The body is 58 wide and 46 high, standing on 12-unit legs.
     init(_ figure: BuddyFigure, scale k: CGFloat, skin: Skin, legs hasLegs: Bool = true, happy: Bool, armInFront: Bool = false) {
         self.k = k; u = figure.u; self.happy = happy
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { figure.p(x * k, y * k) }
+        let dye = Dye.of(figure.outfit.color)
         func block(_ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ dark: CGFloat, seam: Bool = false) -> CALayer {
-            figure.picture(w + 4, h + 4, k) { c in
+            let name = "\(w) \(h) \(dark) \(skin) \(k) \(figure.u) \(figure.px) \(figure.outfit.color)" as NSString   // felt takes long to draw: four legs share one picture, and a new hat needs no new felt
+            if let done = Creature.drawn.object(forKey: name) { let l = CALayer(); l.bounds = CGRect(x: 0, y: 0, width: (w + 4) * k * figure.u, height: (h + 4) * k * figure.u); l.contentsScale = figure.px; l.contents = done; return l }
+            let new = figure.picture(w + 4, h + 4, k) { c in
                 let box = CGRect(x: 2, y: 2, width: w, height: h), path = CGPath(roundedRect: box, cornerWidth: r, cornerHeight: r, transform: nil)
                 var seed: UInt64 = 11; func roll() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(seed >> 40) / CGFloat(1 << 24) }
                 func hair(_ x: CGFloat, _ y: CGFloat, _ color: CGColor, _ length: CGFloat) {
@@ -474,25 +511,27 @@ final class Creature {
                 c.setLineCap(.round); c.setLineWidth(0.28)
                 if skin == .felt {   // fuzz around the edge
                     let edge = path.copy(dashingWithPhase: 0, lengths: [0.01, 0.17])
-                    edge.applyWithBlock { e in if e.pointee.type == .moveToPoint { let q = e.pointee.points[0]; hair(q.x, q.y, rgb(0xEE6A47, 0.6), 0.25 + roll() * 0.75) } }
+                    edge.applyWithBlock { e in if e.pointee.type == .moveToPoint { let q = e.pointee.points[0]; hair(q.x, q.y, rgb(dye.fuzz, 0.6), 0.25 + roll() * 0.75) } }
                 }
                 c.saveGState(); c.addPath(path); c.clip()
-                let tones = skin == .felt ? [rgb(0xF57A55), rgb(0xE65A38)] : [rgb(0xFF8E66), rgb(0xE9603F)]
+                let tones = (skin == .felt ? dye.felt : dye.vinyl).map { rgb($0) }
                 c.drawLinearGradient(CGGradient(colorsSpace: nil, colors: tones as CFArray, locations: [0, 1])!, start: CGPoint(x: 0, y: 0), end: CGPoint(x: w * 0.25, y: h + 4), options: [.drawsAfterEndLocation])
                 if skin == .felt {
-                    for _ in 0..<Int(w * h * 3.2) { hair(2 + roll() * w, 2 + roll() * h, roll() < 0.5 ? rgb(0xFFC2A0, 0.20) : rgb(0x9C2A14, 0.17), 0.9) }
+                    for _ in 0..<Int(w * h * 3.2) { hair(2 + roll() * w, 2 + roll() * h, roll() < 0.5 ? rgb(dye.pale, 0.20) : rgb(dye.deep, 0.17), 0.9) }
                 }
                 c.restoreGState()
-                figure.rim(c, path, rgb(0x7A1C0C, 0.55), -1, -1.6, min(w, h) * 0.24, k)
-                figure.rim(c, path, rgb(0xFFD9C0, skin == .felt ? 0.45 : 0.75), 0.7, 0.9, min(w, h) * 0.12, k)
-                if dark > 0 { c.addPath(path); c.setFillColor(rgb(0x8A2410, dark)); c.fillPath() }
+                figure.rim(c, path, rgb(dye.shade, 0.55), -1, -1.6, min(w, h) * 0.24, k)
+                figure.rim(c, path, rgb(dye.glow, skin == .felt ? 0.45 : 0.75), 0.7, 0.9, min(w, h) * 0.12, k)
+                if dark > 0 { c.addPath(path); c.setFillColor(rgb(dye.limb, dark)); c.fillPath() }
                 if seam, skin == .felt {
                     let inner = CGPath(roundedRect: box.insetBy(dx: 2.6, dy: 2.6), cornerWidth: r - 1.6, cornerHeight: r - 1.6, transform: nil)
-                    c.setLineWidth(0.55); c.addPath(inner.copy(dashingWithPhase: 0, lengths: [1.7, 1.5])); c.setStrokeColor(rgb(0xA8351B, 0.6)); c.strokePath()
+                    c.setLineWidth(0.55); c.addPath(inner.copy(dashingWithPhase: 0, lengths: [1.7, 1.5])); c.setStrokeColor(rgb(dye.seam, 0.6)); c.strokePath()
                 } else if seam {
                     c.setLineWidth(2.2); c.setStrokeColor(rgb(0xFFFFFF, 0.5)); c.move(to: CGPoint(x: 9, y: 6.4)); c.addLine(to: CGPoint(x: 21, y: 6.4)); c.strokePath()
                 }
             }
+            if let picture = new.contents { Creature.drawn.setObject(picture as AnyObject, forKey: name) }
+            return new
         }
         body = block(58, 46, 8.5, 0, seam: true); body.position = p(0, -23)
         torso.position = p(0, -12)
@@ -504,22 +543,16 @@ final class Creature {
         for side in [-1, 1] as [CGFloat] {
             let short = side > 0 && armInFront, shoulder = CALayer(), arm = block(short ? 17 : 27, 14.5, 5, 0.06)   // most of a long arm hides behind the body until it goes up
             shoulder.position = short ? p(31, -16) : p(side * 27, -21); arm.position = p(side * (short ? 3.8 : -1), 0); shoulder.addSublayer(arm); arms.append(shoulder)
+            if figure.outfit.neck == .hoodie { shoulder.addSublayer(figure.sleeve(side, short: short, k)) }
         }
         pose.addSublayer(torso); torso.addSublayer(arms[0]); if !armInFront { torso.addSublayer(arms[1]) }
         torso.addSublayer(body); torso.addSublayer(face); if armInFront { torso.addSublayer(arms[1]) }
 
-        if BuddyFigure.winter {   // a scarf in December
-            let scarf = figure.picture(64, 26, k) { c in
-                func band(_ box: CGRect, _ stripes: [CGFloat], _ across: Bool) {
-                    let path = CGPath(roundedRect: box, cornerWidth: 2.6, cornerHeight: 2.6, transform: nil); c.saveGState(); c.addPath(path); c.clip(); c.setFillColor(rgb(0x2E7D68)); c.fill(box); c.setFillColor(rgb(0xF6EAD0))
-                    for q in stripes { c.fill(across ? CGRect(x: q, y: box.minY, width: 2.6, height: box.height) : CGRect(x: box.minX, y: q, width: box.width, height: 2.2)) }
-                    c.restoreGState(); figure.rim(c, path, rgb(0x0C2F26, 0.6), -0.4, -0.8, 2, k)
-                }
-                band(CGRect(x: 41, y: 5, width: 10, height: 19), [17.5], false); band(CGRect(x: 1.5, y: 1.5, width: 61, height: 8), [8, 18, 28, 38, 54], true)
-            }
-            scarf.position = p(0, -3); torso.insertSublayer(scarf, below: face)
-        }
+        let worn = figure.neck(figure.outfit.neck, k)
+        for l in [worn.around, worn.front] { if let l { torso.insertSublayer(l, below: face) } }
+        if let front = worn.front { figure.fronts.append(front) }
         eyes.path = path(.rest); eyes.fillColor = Creature.color(.rest); eyes.contentsScale = figure.px; face.position = p(0, -25); face.addSublayer(eyes)
+        if let glasses = figure.glasses(figure.outfit.glasses, k) { face.insertSublayer(glasses, at: figure.outfit.glasses.clear ? 0 : 1); figure.fronts.append(glasses) }
 
         // Raising an arm also slides it up and out, or it would hide behind the body.
         for (i, side) in ["L", "R"].enumerated() {

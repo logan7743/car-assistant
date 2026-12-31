@@ -32,6 +32,16 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 
 ## Lessons
 
+**Speed** (measured on Dec 30, 2026)
+- Measure the link before the code. Bluetooth internet gave 20–36 kB/s and about 2 s to the first byte; the same main phone's Wi-Fi hotspot gave 1,500–2,100 kB/s. No code change came close to that. Keep Bluetooth as the fallback.
+- Claude Code's own shell and file tools describe themselves in about 16 kB, sent with every request, and a search takes three requests. Replacing them with one tiny command tool, served over MCP by the brain itself, halved each request (31 to 15 kB). It also keeps the sign-in token out of the commands' environment.
+- Fetch what people ask for by name (market prices, headlines, fuel) before Claude starts, and hand it over with the question: "how's the world doing" went from 14.5 s to about 3 s. Tell Claude to add no other facts, or it decorates them with wrong ones.
+- When music has started, end the turn. A spoken "playing it now" fights the music for the same Bluetooth.
+- A quick first line must also say that something is happening. A joke alone sounds like the whole answer.
+- "Play that song" must go to the model that remembers the conversation. A fast route that matched the words searched for them and played a song called "That Song".
+- Anything with people talking in it (podcast, audiobook, video) has to stop before the microphone counts. Pause it with the phone's own media key, not over the internet, and remember that you paused it even when a command reports an error, or it never starts again.
+- Don't time the assistant on the phone while its owner is using it: a test question replaces theirs. Check when it last heard something first.
+
 **Listening**
 - An iPhone app can't start the microphone while another app is on screen. Start it once and leave it on, swapping only the recognition request; otherwise "Hey Claude" goes deaf behind Maps.
 - Only listen without the wake word right after Claude asks something, and then accept only short replies. An open microphone after every answer makes it respond to passengers. As a second filter, let the model reply `[[ignore]]` to words that weren't meant for it.
@@ -81,6 +91,30 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 - After adding a service, check the crash reports in `/var/mobile/Library/Logs/CrashReporter`. A helper that restarts by itself hides its crashes, and here each one could also drop the Bluetooth internet.
 - "Couldn't do it before" may be out of date. Running Claude Code on iOS looked impossible until someone checked the older versions.
 
+### Running other apps behind the dashboard
+
+- iOS freezes an app the moment it leaves the screen and refuses to let a background app start sound. Both rules live in RunningBoard, and its rule files are readable on the phone at `/System/Library/LifecyclePolicy/DomainAttributes/`. `tools/awake.m` takes an assertion with `com.apple.frontboard:Visibility`, `com.apple.frontboard:Workspace-ForegroundActive` and `com.apple.mediaexperience:MediaPlayback`; with it, Spotify started with `openapp behind` comes online and plays without ever showing. The older `BKSProcessAssertion` kept the app awake but sound still would not start.
+- That does not fool the app itself. YouTube pauses when its own window goes to the background, whatever RunningBoard says. Picture-in-picture is the route that works without code inside SpringBoard.
+- The media keys (`MRMediaRemoteSendCommand`) from a command-line tool did nothing to a background Spotify or YouTube. Spotify obeys its Web API; anything else needs a press on the screen.
+- The media keys need the `com.apple.mediaremote.*` entitlements and a moment before the tool exits; without them they silently do nothing to a background app. With them, `MRMediaRemoteSendCommandToApp` (`media wake <bundle id>`) plus `awake` starts Audible from closed without it ever showing.
+- `tools/look.m` reads the screen's text with positions (Vision on a screen capture), so a script can press "Play" by name. A command-line tool gets no OpenGL context and Vision crashes asking Core Image for one; listing the graphics driver's classes under `com.apple.security.iokit-user-client-class` fixed it. Reading is imperfect ("Librarv"), so match loosely.
+- An app's own links are in its binary: searching Audible for `audible://` gave the link that opens one book's page, which got around a library screen that crashes on the last version offered to iOS 16.
+- Never let a script press anything on a store page except a button it has read. A page for a book the owner lacks has buy buttons where the owned page has Play.
+- YouTube plays behind another app only as picture-in-picture: start it in front, then return to the dashboard. Leave the window showing. YouTube marks its video `BackgroundAudioPolicy = Pauses`, so iOS pauses it 30 seconds after the window is pushed off the edge. Sound alone is what YouTube Premium sells, so design around the visible window instead of around the rule.
+- Free YouTube refuses picture-in-picture for music videos, so a song can never play hidden there. Route by kind of content: music to Spotify, spoken video to YouTube, and tell the assistant so in its prompt rather than making the driver name the app.
+- A paused picture-in-picture video that was pushed off the edge ignores every play key (media keys, per-app commands, a RunningBoard assertion). Its own play button works: tap the edge to bring the window back (the buttons show at once), tap play, check that it is playing. Where the window sits depends on how the phone is held, so have the app report its orientation. Allow one resume at a time, or two sets of taps undo each other.
+- iOS draws the picture-in-picture window, so the app can't ask where it is. It keeps its corner when the phone turns: draw it to one corner after opening a video (a slow drag, since a fast one throws it off the edge) and keep that corner free in every layout. With a route on, the next turn goes beside the video, never under it.
+- Check that playback *lasts*, not only that it starts. Tests that watched for 12 seconds passed for hours while every hidden video stopped at 30. Watch for at least 45 seconds, and when something stops by itself, read the phone's log for that exact second.
+- When tapping a player's play button from a script, wait about two seconds before deciding it didn't work. The playing state lags, and a second tap pauses what the first one started.
+- YouTube gives iOS no title or artwork for its video. Keep the id and title of the video you started and build the thumbnail link from the id (`i.ytimg.com/vi/<id>/hq720.jpg`).
+- End-of-speech by "no new words for N seconds" cuts people off, because on-device recognition prints words well after they are spoken and stalls when the phone is busy. Also track the microphone level against the quietest level heard (so road noise doesn't count) and keep waiting while it says someone is talking, with a cap.
+- Log the exact words that reach the music search. "It played the wrong song" can't be diagnosed without them.
+- `tools/tap.m` presses and drags by sending digitizer events. It only works as root, so it is installed setuid.
+- Opening a custom link such as `youtube://` with `uiopen` leaves an "Open in YouTube?" alert on screen. Hand the link to the app as `__PayloadURL` in the open request (`openapp <bundle id> <link>`), and use the `https://` form.
+- Play a song inside its album (`context_uri` plus `offset`), or "next" has nowhere to go and "previous" is refused.
+- A Spotify developer app in the Personal tier only lets listed users sign in. The owner is not listed by default.
+- "Spotify Soloist" in the same dashboard is a different product: a player for Linux and Mac with no iOS build. Its key is not a Web API credential.
+
 ## Safety
 - **The token is on a phone with no passcode.** Keep it in a file only the phone's user can read, send the phone only the settings it needs (not the SSH password), and make sure the owner knows to revoke the token in their Claude account settings if the phone is lost.
 - On the phone, the brain listens on `127.0.0.1` only. On a computer it listens on the whole network and relies on `BRAIN_TOKEN`.
@@ -91,3 +125,10 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 Update the state table in `README.md` with what was really tested, and add new lessons here. Leave out names, addresses, device identifiers, network details and anything from `.env`.
 - Siri takes "play my DJ" for a song title and plays the wrong thing. Use an app's own remote control where it has one, and keep Siri for the rest.
 - A long-running Bluetooth helper can miss the phone coming back. Let it quit when it has had no connection for a minute, and let its parent start it again.
+- iOS gives a background service about 18 MB. Python passes that now and then, and iOS kills it without a word in its own log; look for `per-process-limit` in the JetsamEvent reports. `tools/roomy.c` lifts the limit before starting the brain.
+- Paired headphones sit in the same lists as the main phone, and connected ones come first. Pick the phone by its device type (`tools/mainphone.h`), and never ask all paired devices to connect: each absent one blocks the queue for about 15 seconds.
+- After the car phone restarts or its Bluetooth is switched off and on, its own attempts to connect can fail at once (status 708) until the main phone starts the connection once from Settings > Bluetooth. "Connected" there can mean only the low-energy link.
+- Hang up the calls line properly when a helper stops. The main phone refuses a new one while it thinks the old one is open.
+- Anything slow the assistant starts (opening a video) needs a way to be stopped by the next "Hey Claude". Dropping the question alone leaves the script running.
+- When sound starts on the car phone, stop the main phone's music for good; a "resume after talking" step will otherwise bring it back on top.
+- Small speech models mishear app names in the same way each time ("on YouTube" as "on you too"). Mend those only in play and search requests, never in dictated messages, and don't play a search result that shares few words with the request.
