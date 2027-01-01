@@ -20,6 +20,9 @@
 typedef uint32_t IOPMAssertionID;
 extern int IOPMAssertionCreateWithName(CFStringRef type, uint32_t level, CFStringRef name, IOPMAssertionID *out);
 extern int IOPMAssertionRelease(IOPMAssertionID id);
+// Actively resets the display idle timer (and turns the screen on), like a tap. On iOS the passive
+// PreventUserIdleDisplaySleep assertion doesn't reliably keep the backlight lit; poking this each loop does.
+extern int IOPMAssertionDeclareUserActivity(CFStringRef name, int userType, IOPMAssertionID *out);
 #define ASSERT_DISPLAY CFSTR("PreventUserIdleDisplaySleep")
 #define LEVEL_ON 255
 
@@ -167,7 +170,7 @@ static void say(NSString *s) {
 }
 
 static void keep(void) {
-    IOPMAssertionID held = 0; BOOL holding = NO; time_t lastMatch = 0;
+    IOPMAssertionID held = 0, activity = 0; BOOL holding = NO; time_t lastMatch = 0;
     for (;;) { @autoreleasepool {
         NSString *why = nil; BOOL want = shouldStayAwake(&why);
         if (want) lastMatch = time(NULL);
@@ -181,6 +184,8 @@ static void keep(void) {
         } else if (holding && !want) {
             say([NSString stringWithFormat:@"grace: sleeping in %lds unless a condition returns", (long)(delay - (time(NULL) - lastMatch))]);
         }
+        // Passive assertion isn't enough on iOS: actively poke the idle timer each loop so the backlight stays lit under any app.
+        if (shouldHold) IOPMAssertionDeclareUserActivity(CFSTR("Car staying awake"), 0, &activity);
         spin(5);
     } }
 }
