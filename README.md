@@ -102,6 +102,7 @@ Other people got here first on parts of this, and some of their projects are mor
 | Idle characters | Four little animated friends take turns when nothing else needs the screen. When stopped they fill it: one drives off and comes back, one climbs out of its box and walks around the edge, two play hide and seek. Small and calm when moving. Filmed on the phone in both orientations; drawing them costs iOS about an eighth of one core more than an empty screen |
 | Own speech recognition | "Hey Claude" and requests are understood on the phone by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with a 110-million-parameter Parakeet model, not by Apple's dictation. Tested with computer voices, clean and with road noise added, and through the air. Not yet tested in a moving car |
 | Sleeping when the car is off | Stops the microphone, GPS and screen 3 minutes after power goes. Checked with a faked charger; **battery life while parked isn't measured yet** |
+| Staying awake by a chosen condition (`staywake`) | Works: holds the screen awake under any app while on power, a listed Wi-Fi network or a listed Bluetooth device, by a system display-sleep assertion. Confirmed reading charger/Wi-Fi/Bluetooth and taking the assertion on Jan 1; **the Wi-Fi and Bluetooth conditions and the sleep-grace release are not yet confirmed by watching it actually sleep** |
 | Opening things in the main phone's apps (Spotify, YouTube, Audible) | The dock starts Siri on the main phone over Bluetooth and says the request out loud. It played a named Spotify song once, then **failed in the next session**; the cause isn't known yet. YouTube and Audible are untested. Play, pause and skip work for whichever app played last |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
@@ -157,6 +158,16 @@ Other people got here first on parts of this, and some of their projects are mor
 
    Recommended: `tools/build-ears.sh`, then `tools/build-ears.sh send`, then `./deploy.sh`. This builds the phone's own speech engine and downloads its models (about 140 MB). Without it the app falls back to Apple's dictation, which mishears more and uses about half a core all the time. The script repeats steps that worked by hand; it hasn't been run from start to finish.
 7. **Pair the phone with your everyday phone** in Bluetooth settings, and keep Personal Hotspot's "Allow Others to Join" on there.
+
+### Staying awake
+
+- `staywake` (service `local.car.staywake`) keeps the phone from sleeping while a condition you choose holds, so it stays reachable and its hotspot/Bluetooth link stays up. It holds a system display-sleep assertion, so it works under **any** app, not only the Car dashboard. The policy is `~/assistant/awake-policy.json`, re-read every few seconds:
+
+  ```json
+  { "charging": true, "wifi": ["YourHomeNetwork"], "bluetooth": ["Car stereo"], "sleepDelaySeconds": 180 }
+  ```
+
+  It stays awake when it's on power **or** on one of those Wi-Fi networks **or** connected to one of those Bluetooth devices, and lets iOS sleep normally otherwise (after a grace period, so a cable that slips out on the road doesn't count). Leaving `wifi`/`bluetooth` empty gives the old behaviour: awake only while charging. Run `staywake now` to print what the phone is on (charger, Wi-Fi name, connected Bluetooth) and whether it would stay awake — handy for getting the exact names into the file. Keeping a home Wi-Fi in the list lets the phone stay up while you build, on your own network instead of the car's hotspot.
 
 ### Dock mode
 

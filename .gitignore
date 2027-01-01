@@ -19,3 +19,6 @@ tools.json
 listening.jsonl
 heard.jsonl
 /work/
+
+# Local-only app-backport tools (modify a third-party app; not for publication)
+tools/backport/

@@ -7,7 +7,7 @@ cd "$(dirname "$0")"; HOME_DIR=/var/jb/var/mobile
 [ -f build/cc/cli.js ] || { echo "Run phone-claude/build.sh first" >&2; exit 1; }
 grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' .env || { echo "Run phone-claude/login.sh first" >&2; exit 1; }
 
-for t in btnet speechmodel openapp btmusic btphone btnotes loud media tap awake look; do
+for t in btnet speechmodel openapp btmusic btphone btnotes loud media tap awake look staywake; do
   xcrun --sdk iphoneos clang -O2 -fobjc-arc -target arm64-apple-ios16.0 -framework Foundation -framework AVFoundation -framework CoreFoundation -framework CoreBluetooth -framework IOKit -framework Vision -framework CoreImage -framework Metal -framework CoreGraphics -framework IOSurface -framework ImageIO -Wno-deprecated-declarations "tools/$t.m" -o "build/$t"
   codesign -fs - --entitlements "tools/$t.entitlements" "build/$t"
 done
@@ -20,8 +20,8 @@ send() { COPYFILE_DISABLE=1 tar --no-xattrs -cf - "$@"; }   # uncompressed: the 
 send -C build/cc node NodeMobile cli.js package.json compat.cjs | ./phone.sh 'tar -xf - -C ~/cc'
 python3 brain/brain.py voices || mkdir -p brain/voice   # the friendly first lines, spoken without waiting for the internet
 send -C brain brain.py music.py phone.py try.py driving voice | ./phone.sh 'tar -xf - -C ~/assistant/brain'
-send -C build btnet speechmodel usage roomy openapp btmusic btphone btnotes loud media tap awake look | ./phone.sh 'tar -xf - -C ~/setup'
-send tools/strip.sh tools/local.car.btnet.plist tools/local.car.open.plist brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
+send -C build btnet speechmodel usage roomy openapp btmusic btphone btnotes loud media tap awake look staywake | ./phone.sh 'tar -xf - -C ~/setup'
+send tools/strip.sh tools/local.car.btnet.plist tools/local.car.open.plist tools/local.car.staywake.plist tools/awake-policy.example.json brain/local.car.brain.plist | ./phone.sh 'tar -xf - -C ~/setup'
 # The phone gets only what the brain needs. SSH_PASS stays on this computer.
 { grep -E '^(BRAIN_TOKEN|BRAIN_MODEL|GOOGLE_PLACES_KEY|AZURE_SPEECH_KEY|AZURE_SPEECH_REGION|AZURE_SPEECH_VOICE|CLAUDE_CODE_OAUTH_TOKEN)=' .env
   printf 'PHONE_CLAUDE=%s/cc\nBRAIN_HOST=127.0.0.1\n' "$HOME_DIR"; } | ./phone.sh 'umask 077; cat > ~/assistant/.env; chmod 600 ~/assistant/.env'
@@ -37,10 +37,12 @@ install -m 755 $HOME_DIR/setup/loud /var/jb/usr/bin/loud
 install -m 755 $HOME_DIR/setup/media /var/jb/usr/bin/media
 install -m 755 $HOME_DIR/setup/awake /var/jb/usr/bin/awake
 install -m 755 $HOME_DIR/setup/look /var/jb/usr/bin/look
+install -m 755 $HOME_DIR/setup/staywake /var/jb/usr/bin/staywake
+[ -f $HOME_DIR/assistant/awake-policy.json ] || install -m 644 -o mobile -g mobile $HOME_DIR/setup/tools/awake-policy.example.json $HOME_DIR/assistant/awake-policy.json
 install -o root -g wheel -m 4755 $HOME_DIR/setup/tap /var/jb/usr/bin/tap   # touch events need root; this lets the assistant press the screen
 install -m 755 $HOME_DIR/setup/openapp /var/jb/usr/bin/openapp
 install -m 755 $HOME_DIR/setup/tools/strip.sh /var/jb/usr/bin/carstrip
-for s in tools/local.car.btnet brain/local.car.brain tools/local.car.open; do
+for s in tools/local.car.btnet brain/local.car.brain tools/local.car.open tools/local.car.staywake; do
   n=\$(basename \$s); install -m 644 -o root -g wheel $HOME_DIR/setup/\$s.plist /var/jb/Library/LaunchDaemons/\$n.plist
   launchctl bootout system/\$n 2>/dev/null; launchctl bootstrap system /var/jb/Library/LaunchDaemons/\$n.plist
 done; true"

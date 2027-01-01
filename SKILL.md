@@ -88,6 +88,9 @@ The goal is a phone that lives in the car and needs nothing from the driver: it 
 
 **Power**
 - A dock app that keeps the screen and microphone on emptied the phone in about two and a half hours unplugged. An empty phone restarts without its jailbreak and needs a computer. Sleep when the charger goes, after a few minutes so a fuel stop doesn't count, but not while moving or on a call.
+- "Awake only while charging" is too blunt once you also work on the phone at home: you want it up on your home Wi-Fi without the car charger. Make the rule a policy instead (`tools/staywake.m`, service `local.car.staywake`): stay awake when on power, on a listed Wi-Fi network, or connected to a listed Bluetooth device. Read the rule from a JSON file each loop so edits need no restart, and print what the phone is on (`staywake now`) so the owner can copy the exact Wi-Fi/Bluetooth names in.
+- Keep the awake rule out of the app. `UIApplication.isIdleTimerDisabled` only holds while that app is in front, so the phone still slept behind other apps (it slept mid-order in a food app). A separate daemon holding an IOKit `PreventUserIdleDisplaySleep` assertion keeps the screen awake under any app. Give the daemon a grace period after the condition drops, so a cable that slips out for a second doesn't sleep it.
+- Bluetooth tethering and the Wi-Fi hotspot draw on the *same* cellular plan, so switching to Bluetooth saves no data — it's only a slower pipe. To spare a metered hotspot, keep the phone on a real Wi-Fi network (home) and keep it awake there, rather than leaning on the hotspot.
 - After the jailbreak was loaded again, all services started by themselves and Bluetooth internet was back in about 4 seconds.
 
 **Working on the phone**

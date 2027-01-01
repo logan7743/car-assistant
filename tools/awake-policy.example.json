@@ -1,0 +1,6 @@
+{
+  "charging": true,
+  "wifi": ["YourHomeNetwork"],
+  "bluetooth": ["Car stereo"],
+  "sleepDelaySeconds": 180
+}
