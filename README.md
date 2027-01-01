@@ -102,7 +102,8 @@ Other people got here first on parts of this, and some of their projects are mor
 | Idle characters | Four little animated friends take turns when nothing else needs the screen. When stopped they fill it: one drives off and comes back, one climbs out of its box and walks around the edge, two play hide and seek. Small and calm when moving. Filmed on the phone in both orientations; drawing them costs iOS about an eighth of one core more than an empty screen |
 | Own speech recognition | "Hey Claude" and requests are understood on the phone by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with a 110-million-parameter Parakeet model, not by Apple's dictation. Tested with computer voices, clean and with road noise added, and through the air. Not yet tested in a moving car |
 | Sleeping when the car is off | Stops the microphone, GPS and screen 3 minutes after power goes. Checked with a faked charger; **battery life while parked isn't measured yet** |
-| Staying awake by a chosen condition (`staywake`) | Works: holds the screen awake under any app while on power, a listed Wi-Fi network or a listed Bluetooth device, by a system display-sleep assertion. Confirmed reading charger/Wi-Fi/Bluetooth and taking the assertion on Jan 1; **the Wi-Fi and Bluetooth conditions and the sleep-grace release are not yet confirmed by watching it actually sleep** |
+| Staying awake by a chosen condition (`staywake`) | Holds the screen awake under any app while on power, a listed Wi-Fi network or a listed Bluetooth device, by a system display-sleep assertion. Confirmed reading charger/Wi-Fi/Bluetooth, taking the assertion, and holding it steadily (no crashes) on Jan 1. **But the phone was still seen to sleep on Jan 1 with the assertion held — so either a manual power-button lock (no assertion blocks that) or the display-sleep assertion isn't holding the backlight under a non-Car app; cause not yet pinned down.** The Wi-Fi/Bluetooth conditions and the sleep-grace release are also not yet confirmed by watching it actually sleep |
+| Chosen Wi-Fi/Bluetooth also steering `btnet` | The stay-awake picks drive the reconnect service: won't leave a picked Wi-Fi, rejoins picked known networks when offline, reconnects only a picked phone for Bluetooth internet, never connects a picked car stereo. Builds and loads on the phone (Jan 1); **the reconnect behaviours are not yet confirmed by watching it drop and rejoin** |
 | Opening things in the main phone's apps (Spotify, YouTube, Audible) | The dock starts Siri on the main phone over Bluetooth and says the request out loud. It played a named Spotify song once, then **failed in the next session**; the cause isn't known yet. YouTube and Audible are untested. Play, pause and skip work for whichever app played last |
 | Web research (searching and opening pages) | Works, about 8 to 14 seconds in tests |
 | Cheapest gas | Web search alone rarely finds fresh prices. Live prices need a `GOOGLE_PLACES_KEY`; **that code is untested** |
@@ -168,7 +169,8 @@ Other people got here first on parts of this, and some of their projects are mor
   ```
 
   It stays awake when it's on power **or** on one of those Wi-Fi networks **or** connected to one of those Bluetooth devices, and lets iOS sleep normally otherwise (after a grace period, so a cable that slips out on the road doesn't count). Leaving `wifi`/`bluetooth` empty gives the old behaviour: awake only while charging. Keeping a home Wi-Fi in the list lets the phone stay up while you build, on your own network instead of the car's hotspot.
-- You don't have to edit the file by hand: the app's **Settings** page (the gear on the dashboard) has a *Staying awake* section that shows what the phone is on right now and lets you switch each condition — the charger, the current Wi-Fi, a connected Bluetooth device — on or off. It reads and writes the same `awake-policy.json` through the brain's `/awake` endpoint, and `staywake json` is what feeds it. `staywake now` prints the same thing on the command line.
+- You don't have to edit the file by hand: the app's **Settings** page (the gear on the dashboard) has a *Staying awake* section that shows what the phone is on right now and lets you switch each condition — the charger, a Wi-Fi network, a Bluetooth device — on or off. The ones you've chosen show first; an **Add a network** / **Add a device** row expands to the rest of the known networks and paired devices, so the lists stay short. It reads and writes the same `awake-policy.json` through the brain's `/awake` endpoint, and `staywake json` is what feeds it. `staywake now` prints the same thing on the command line.
+- The same chosen networks and devices also steer **btnet** (the Bluetooth/Wi-Fi reconnect service): it won't leave a Wi-Fi network you picked (so home Wi-Fi holds while you build), it rejoins your chosen known networks when it's offline, and if you pick your main phone it reconnects only that one for Bluetooth internet. A picked car stereo is left to the main phone; btnet doesn't connect it, to keep the reconnect queue fast.
 
 ### Dock mode
 
@@ -241,7 +243,7 @@ The pieces in more detail:
 Car app (Swift) -- question --> brain.py -- text --> Claude Code on Node for iOS --> Anthropic
       ^                            |
       +---- sentences + audio -----+---- text --> Azure Speech (optional)
-btnet reconnects your main phone over Bluetooth while this one is charging: at once with no Wi-Fi, once a minute with it
+btnet reconnects your main phone over Bluetooth while this one is charging (the phone and Wi-Fi it prefers come from the stay-awake policy): at once with no Wi-Fi, once a minute with it
 ```
 
 | Path here | On the phone | What it is |
