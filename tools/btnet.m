@@ -2,6 +2,7 @@
 // btnet list | connect | disconnect | keep | wifi | leave-wifi | allow-wifi
 // keep: runs forever. While this phone is charging, it brings the Bluetooth link back: at once with no Wi-Fi, once a minute with it.
 // In the driveway iOS clings to a home Wi-Fi that is too weak to use, and every request hangs. keep leaves such a Wi-Fi once the Bluetooth internet is proven to work.
+// keep also reads the owner's stay-awake policy (the same file the app writes): it reconnects the phone they picked, never leaves a Wi-Fi they picked, and rejoins those networks when offline.
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <net/if.h>
@@ -47,6 +48,24 @@ static void say(NSString *s) {
     time_t t = time(NULL); char b[32]; strftime(b, sizeof b, "%m-%d %H:%M:%S", localtime(&t));
     printf("%s %s\n", b, s.UTF8String);
 }
+// The networks and devices the owner chose in the app, from the same file the stay-awake daemon reads.
+static NSArray *policy(NSString *key) {
+    NSData *d = [NSData dataWithContentsOfFile:@"/var/jb/var/mobile/assistant/awake-policy.json"];
+    id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    id v = [j isKindOfClass:[NSDictionary class]] ? j[key] : nil;
+    return [v isKindOfClass:[NSArray class]] ? v : @[];
+}
+// Same match as the stay-awake daemon: case-insensitive, exact for Wi-Fi SSIDs, substring for Bluetooth names.
+static BOOL listHas(NSArray *list, NSString *value, BOOL exact) {
+    if (![list isKindOfClass:[NSArray class]] || !value.length) return NO;
+    NSString *v = value.lowercaseString;
+    for (id e in list) {
+        if (![e isKindOfClass:[NSString class]]) continue;
+        NSString *want = [e lowercaseString]; if (!want.length) continue;
+        if (exact ? [v isEqualToString:want] : ([v isEqualToString:want] || [v containsString:want])) return YES;
+    }
+    return NO;
+}
 // Signal strength of the Wi-Fi this phone is on, in dBm (-50 is strong, -85 hardly usable), or 0 when it isn't on one. Leaves it when asked.
 static int wifi(BOOL leave) {
     static void *lib, *client; static CFArrayRef (*devices)(void *); static CFTypeRef (*property)(void *, CFStringRef); static int (*drop)(void *); static CFTypeRef (*network)(void *); static void (*rest)(void *, CFTypeRef);
@@ -68,8 +87,11 @@ static int wifi(BOOL leave) {
             if (v) CFRelease(v);
             if (leave) {
                 CFStringRef (*ssid)(CFTypeRef) = dlsym(lib, "WiFiNetworkGetSSID");
+                CFStringRef sref = ssid ? ssid(on) : NULL; NSString *name = sref ? (__bridge NSString *)sref : nil;
+                // Never leave a network the owner picked: they chose it on purpose, like home Wi-Fi while building.
+                BOOL mine = listHas(policy(@"wifi"), name, YES);
                 // Only leave when the way back is certain.
-                if (rest && ssid && ssid(on) && [(__bridge NSString *)ssid(on) writeToFile:@"/var/jb/var/mobile/btnet.left" atomically:YES encoding:NSUTF8StringEncoding error:nil]) { rest(client, on); drop(d); }
+                if (!mine && rest && name && [name writeToFile:@"/var/jb/var/mobile/btnet.left" atomically:YES encoding:NSUTF8StringEncoding error:nil]) { rest(client, on); drop(d); }
             }
             CFRelease(on);
         }
@@ -104,7 +126,28 @@ static BOOL reaches(const char *name) {
     }
     close(s); return yes;
 }
-static void call(id bt) { for (id d in [bt pairedDevices]) if (phone(d) && ![d connected]) [d connect]; }
+// Reconnect a phone for Bluetooth internet. If the owner picked a phone in the app, use only that one; otherwise any phone.
+// The car stereo is never called here: it only carries sound for the main phone, so connecting it would just block the queue.
+static void call(id bt) {
+    NSArray *want = policy(@"bluetooth");
+    BOOL pick = NO; for (id d in [bt pairedDevices]) if (phone(d) && listHas(want, [d name], NO)) pick = YES;   // did they name a phone?
+    for (id d in [bt pairedDevices])
+        if (phone(d) && ![d connected] && (!pick || listHas(want, [d name], NO))) [d connect];
+}
+// Ask iOS to rejoin the Wi-Fi the owner picked (known networks only), so a phone waking near home gets on it fast instead of spending hotspot data.
+static void joinChosen(void) {
+    NSArray *want = policy(@"wifi"); if (!want.count) return;
+    void *lib = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
+    void *(*create)(CFAllocatorRef, int) = dlsym(lib, "WiFiManagerClientCreate"); CFArrayRef (*networks)(void *) = dlsym(lib, "WiFiManagerClientCopyNetworks");
+    CFStringRef (*ssid)(CFTypeRef) = dlsym(lib, "WiFiNetworkGetSSID"); void (*enable)(void *, CFTypeRef) = dlsym(lib, "WiFiManagerClientEnableNetwork");
+    if (!create || !networks || !ssid || !enable) return;
+    void *client = create(kCFAllocatorDefault, 0); CFArrayRef all = client ? networks(client) : NULL; if (!all) { if (client) CFRelease(client); return; }
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+        CFTypeRef net = CFArrayGetValueAtIndex(all, i); CFStringRef s = ssid(net);
+        if (s && listHas(want, (__bridge NSString *)s, YES)) enable(client, net);
+    }
+    CFRelease(all); CFRelease(client);
+}
 static void keep(id bt) {
     time_t asked = 0; int weak = 0;
     for (;;) { @autoreleasepool {
@@ -122,9 +165,10 @@ static void keep(id bt) {
         else if (![bt available] || ![bt enabled]) say(@"Bluetooth is off");
         else {
             say(@"offline, reconnecting");
-            call(bt);
-            for (int i = 0; i < 20 && !online("en3"); i++) spin(0.5);
-            if (online("en3")) continue;
+            joinChosen();   // the owner's Wi-Fi...
+            call(bt);       // ...and the phone for Bluetooth internet
+            for (int i = 0; i < 20 && !online("en3") && !online("en0"); i++) spin(0.5);
+            if (online("en3") || online("en0")) continue;
         }
         spin(5);
     } }
@@ -147,7 +191,7 @@ int main(int n, char **v) { @autoreleasepool {
     if (n > 1 && !strcmp(v[1], "keep")) keep(bt);
     if (n > 1 && !strcmp(v[1], "disconnect")) { for (id d in all) [d disconnect]; spin(3); }
     if (n > 1 && !strcmp(v[1], "connect")) {
-        for (id d in all) if (phone(d) && ![d connected]) [d connect];
+        joinChosen(); call(bt);
         for (int i = 0; i < 40 && !if_nametoindex("en3"); i++) spin(0.5);
         for (id d in all) printf("now: %s, connected %d\n", [d name].UTF8String, [d connected]);
     }
