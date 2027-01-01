@@ -15,6 +15,7 @@ struct SettingsPage: View {
     @State private var now: Choices?
     @State private var awake: Awake?
     @State private var showWifi = false
+    @State private var showBluetooth = false
     @State private var failed = false
     @State private var trying: String?   // the voice being played
     @State private var player: AVAudioPlayer?
@@ -72,9 +73,16 @@ struct SettingsPage: View {
                         }
                         part("Bluetooth devices", a.bluetoothOn ? "Stay awake while connected to these, like your car." : "Turn Bluetooth on to pick a device. Ones you've chosen are kept.") {
                             VStack(spacing: 10) {
-                                ForEach(uniq(a.bluetooth, a.pairedBluetooth, a.policy.bluetooth), id: \.self) { dev in
-                                    flag(dev + (a.bluetooth.contains(dev) ? "  · connected" : ""), a.policy.bluetooth.contains(dev)) {
-                                        setAwake([a.policy.bluetooth.contains(dev) ? "removeBluetooth" : "addBluetooth": dev])
+                                ForEach(a.policy.bluetooth, id: \.self) { dev in
+                                    flag(dev + (a.bluetooth.contains(dev) ? "  · connected" : ""), true) { setAwake(["removeBluetooth": dev]) }
+                                }
+                                let others = uniq(a.bluetooth, a.pairedBluetooth).filter { !a.policy.bluetooth.contains($0) }
+                                if !others.isEmpty {
+                                    expander(showBluetooth ? "Done" : "Add a device", showBluetooth) { showBluetooth.toggle() }
+                                    if showBluetooth {
+                                        ForEach(others, id: \.self) { dev in
+                                            flag(dev + (a.bluetooth.contains(dev) ? "  · connected" : ""), false) { setAwake(["addBluetooth": dev]) }
+                                        }
                                     }
                                 }
                             }
