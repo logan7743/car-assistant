@@ -167,7 +167,8 @@ Other people got here first on parts of this, and some of their projects are mor
   { "charging": true, "wifi": ["YourHomeNetwork"], "bluetooth": ["Car stereo"], "sleepDelaySeconds": 180 }
   ```
 
-  It stays awake when it's on power **or** on one of those Wi-Fi networks **or** connected to one of those Bluetooth devices, and lets iOS sleep normally otherwise (after a grace period, so a cable that slips out on the road doesn't count). Leaving `wifi`/`bluetooth` empty gives the old behaviour: awake only while charging. Run `staywake now` to print what the phone is on (charger, Wi-Fi name, connected Bluetooth) and whether it would stay awake — handy for getting the exact names into the file. Keeping a home Wi-Fi in the list lets the phone stay up while you build, on your own network instead of the car's hotspot.
+  It stays awake when it's on power **or** on one of those Wi-Fi networks **or** connected to one of those Bluetooth devices, and lets iOS sleep normally otherwise (after a grace period, so a cable that slips out on the road doesn't count). Leaving `wifi`/`bluetooth` empty gives the old behaviour: awake only while charging. Keeping a home Wi-Fi in the list lets the phone stay up while you build, on your own network instead of the car's hotspot.
+- You don't have to edit the file by hand: the app's **Settings** page (the gear on the dashboard) has a *Staying awake* section that shows what the phone is on right now and lets you switch each condition — the charger, the current Wi-Fi, a connected Bluetooth device — on or off. It reads and writes the same `awake-policy.json` through the brain's `/awake` endpoint, and `staywake json` is what feeds it. `staywake now` prints the same thing on the command line.
 
 ### Dock mode
 

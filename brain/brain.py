@@ -1408,6 +1408,41 @@ class Phone:
         return {"problem": "unknown command"}
 
 
+# The Car app's settings page reads and edits the stay-awake policy through here; the staywake daemon reads the same file.
+AWAKE_POLICY = str(env_file.parent / "awake-policy.json")
+
+def awake_policy(body):
+    try:
+        policy = json.loads(Path(AWAKE_POLICY).read_text())
+        assert isinstance(policy, dict)
+    except (OSError, ValueError, AssertionError):
+        policy = {}
+    policy.setdefault("charging", True); policy.setdefault("wifi", []); policy.setdefault("bluetooth", []); policy.setdefault("sleepDelaySeconds", 180)
+    changed = False
+    if isinstance(body, dict):
+        if "charging" in body:
+            policy["charging"] = bool(body["charging"]); changed = True
+        for key, field in (("addWifi", "wifi"), ("addBluetooth", "bluetooth")):
+            v = body.get(key)
+            if isinstance(v, str) and v and v not in policy[field]:
+                policy[field].append(v); changed = True
+        for key, field in (("removeWifi", "wifi"), ("removeBluetooth", "bluetooth")):
+            v = body.get(key)
+            if isinstance(v, str) and v in policy[field]:
+                policy[field].remove(v); changed = True
+    if changed:
+        keep = {k: policy[k] for k in ("charging", "wifi", "bluetooth", "sleepDelaySeconds")}
+        tmp = AWAKE_POLICY + ".tmp"
+        Path(tmp).write_text(json.dumps(keep, indent=2) + "\n"); os.replace(tmp, AWAKE_POLICY)
+    try:
+        out = subprocess.run(["/var/jb/usr/bin/staywake", "json"], capture_output=True, timeout=8, text=True).stdout.strip()
+        status = json.loads(out) if out else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        status = {"charging": False, "wifi": "", "bluetooth": [], "awake": False, "reason": "can't read"}
+    status["policy"] = {"charging": policy["charging"], "wifi": policy["wifi"], "bluetooth": policy["bluetooth"]}
+    return status
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):   # Claude Code asks whether /mcp also streams; it doesn't
         self.send_error(405)
@@ -1418,7 +1453,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(401)
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if self.path not in ("/ask", "/speak", "/hear", "/music", "/phone", "/state", "/settings", "/mcp") or not 0 < size < (300000 if self.path in ("/hear", "/mcp") else 20000):
+            if self.path not in ("/ask", "/speak", "/hear", "/music", "/phone", "/state", "/settings", "/awake", "/mcp") or not 0 < size < (300000 if self.path in ("/hear", "/mcp") else 20000):
                 return self.send_error(400)
             body = json.loads(self.rfile.read(size))
             if self.path == "/mcp":
@@ -1426,6 +1461,13 @@ class Handler(BaseHTTPRequestHandler):
                 answer = json.dumps(reply).encode() if reply else b""
                 self.send_response(200 if reply else 202)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+                return
+            if self.path == "/awake":
+                answer = json.dumps(awake_policy(body)).encode()
+                self.send_response(200)
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
                 self.wfile.write(answer)

@@ -2,6 +2,7 @@
 // Replaces the old hardcoded "awake only while charging" rule with a policy you configure.
 //
 //   staywake now    print what the phone is on right now (charger, Wi-Fi name, connected Bluetooth) and whether it would stay awake
+//   staywake json   the same, as one line of JSON (for the Car app's settings page, through the brain)
 //   staywake keep   run forever: hold the screen awake while the policy matches, let iOS sleep normally when it doesn't
 //
 // Policy file: ~/assistant/awake-policy.json (re-read every few seconds, so edits apply without a restart)
@@ -114,6 +115,14 @@ static void report(void) {
         [[(p[@"bluetooth"] ?: @[]) componentsJoinedByString:@"|"] UTF8String]);
 }
 
+static void jsonReport(void) {
+    NSString *ssid = currentWifi(); NSArray *bt = connectedBluetooth(); NSString *why = nil; BOOL awake = shouldStayAwake(&why);
+    NSData *d = [NSJSONSerialization dataWithJSONObject:@{
+        @"charging": @(charging()), @"wifi": ssid ?: @"", @"bluetooth": bt, @"awake": @(awake), @"reason": why ?: @""
+    } options:0 error:nil];
+    fwrite(d.bytes, 1, d.length, stdout); printf("\n");
+}
+
 static void say(NSString *s) {
     static NSString *last; if ([s isEqual:last]) return; last = [s copy];
     time_t t = time(NULL); char b[32]; strftime(b, sizeof b, "%m-%d %H:%M:%S", localtime(&t));
@@ -143,6 +152,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     NSString *cmd = argc > 1 ? @(argv[1]) : @"now";
     if ([cmd isEqual:@"keep"]) keep();
     else if ([cmd isEqual:@"now"]) report();
-    else { fprintf(stderr, "staywake now | keep\n"); return 2; }
+    else if ([cmd isEqual:@"json"]) jsonReport();
+    else { fprintf(stderr, "staywake now | json | keep\n"); return 2; }
     return 0;
 } }

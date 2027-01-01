@@ -6,7 +6,12 @@ struct SettingsPage: View {
     var close: () -> Void, dress: () -> Void
     private struct Choice: Decodable, Identifiable { let id, name: String }
     private struct Choices: Decodable { var voice, pace, humor: String, quips: Bool, voices: [Choice], paces, humors: [String] }
+    private struct Awake: Decodable {
+        var charging: Bool, wifi: String, bluetooth: [String], awake: Bool, reason: String, policy: Policy
+        struct Policy: Decodable { var charging: Bool, wifi: [String], bluetooth: [String] }
+    }
     @State private var now: Choices?
+    @State private var awake: Awake?
     @State private var failed = false
     @State private var trying: String?   // the voice being played
     @State private var player: AVAudioPlayer?
@@ -42,14 +47,51 @@ struct SettingsPage: View {
                         Text(failed ? "The assistant isn't answering. Close this page and try again in a moment." : "One moment").font(.system(size: 20, weight: .medium, design: .rounded)).foregroundColor(.white.opacity(0.7))
                     }
                     part("When you pause", "Choose Patient if it cuts you off while you think.") { pick([false, true], patient, { $0 ? "Patient" : "Quick" }) { patient = $0 } }
+                    if let a = awake {
+                        part("Staying awake", (a.awake ? "Awake now — " : "Will sleep soon — ") + a.reason + ". The phone stays on, and its connection up, whenever one of these is true.") {
+                            VStack(spacing: 10) {
+                                flag("On the charger", a.policy.charging) { setAwake(["charging": !a.policy.charging]) }
+                                if !a.wifi.isEmpty {
+                                    flag("On this Wi-Fi · \(a.wifi)", a.policy.wifi.contains(a.wifi)) { setAwake([a.policy.wifi.contains(a.wifi) ? "removeWifi" : "addWifi": a.wifi]) }
+                                }
+                                ForEach(a.policy.wifi.filter { $0 != a.wifi }, id: \.self) { net in
+                                    flag("Wi-Fi · \(net)", true) { setAwake(["removeWifi": net]) }
+                                }
+                                ForEach(a.bluetooth, id: \.self) { dev in
+                                    flag("Bluetooth · \(dev)", a.policy.bluetooth.contains { dev.lowercased().contains($0.lowercased()) }) {
+                                        setAwake([a.policy.bluetooth.contains { dev.lowercased().contains($0.lowercased()) } ? "removeBluetooth" : "addBluetooth": dev])
+                                    }
+                                }
+                                ForEach(a.policy.bluetooth.filter { p in !a.bluetooth.contains { $0.lowercased().contains(p.lowercased()) } }, id: \.self) { dev in
+                                    flag("Bluetooth · \(dev)", true) { setAwake(["removeBluetooth": dev]) }
+                                }
+                            }
+                        }
+                    }
                 }
                 .frame(maxWidth: 760, alignment: .leading).padding(.horizontal, 24).padding(.vertical, 20).frame(maxWidth: .infinity)
             }
             Button(action: close) { Image(systemName: "xmark").font(.system(size: 20, weight: .bold)).frame(width: 52, height: 52).background(.ultraThinMaterial, in: Circle()) }
                 .buttonStyle(Press()).padding(20).accessibilityLabel("Close settings")
         }
-        .foregroundColor(.white).task { await load([:]); if now == nil { failed = true } }
+        .foregroundColor(.white).task { await load([:]); await loadAwake(); if now == nil { failed = true } }
         .onDisappear { player?.stop() }
+    }
+    /// A tappable on/off row for the stay-awake conditions. Tapping a lit one turns it off again.
+    private func flag(_ title: String, _ on: Bool, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            HStack(spacing: 12) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 20, weight: .bold)).frame(width: 26)
+                Text(title).font(.system(size: 18, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).frame(height: 58).background(fill(on), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }.buttonStyle(Press()).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func setAwake(_ change: [String: Any]) { Task { await loadAwake(change) } }
+    @MainActor private func loadAwake(_ change: [String: Any] = [:]) async {
+        guard let data = await Brain.post("/awake", change, wait: 6), let a = try? JSONDecoder().decode(Awake.self, from: data) else { return }
+        awake = a
     }
     private func part<V: View>(_ title: String, _ note: String? = nil, @ViewBuilder _ what: () -> V) -> some View {
         VStack(alignment: .leading, spacing: 10) {
