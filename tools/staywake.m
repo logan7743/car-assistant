@@ -60,15 +60,51 @@ static NSString *currentWifi(void) {
     return out;
 }
 
+static id bluetooth(void) {
+    static id bt;
+    if (!bt) {
+        dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_NOW);
+        bt = [NSClassFromString(@"BluetoothManager") sharedInstance];
+        for (int i = 0; i < 12 && ![bt available]; i++) spin(0.25);   // the manager needs a moment to reach bluetoothd before it lists devices
+    }
+    return bt && [bt available] ? bt : nil;
+}
+static BOOL bluetoothOn(void) { id bt = bluetooth(); return bt && [bt enabled]; }
 // Names of the Bluetooth devices connected right now.
 static NSArray<NSString *> *connectedBluetooth(void) {
-    static id bt;
-    if (!bt) { dlopen("/System/Library/PrivateFrameworks/BluetoothManager.framework/BluetoothManager", RTLD_NOW); bt = [NSClassFromString(@"BluetoothManager") sharedInstance]; }
-    NSMutableArray *names = [NSMutableArray array];
-    if (bt && [bt available] && [bt enabled])
+    id bt = bluetooth(); NSMutableArray *names = [NSMutableArray array];
+    if (bt && [bt enabled])
         for (id d in [bt pairedDevices])
             if ([d connected] && [d name]) [names addObject:[d name]];
     return names;
+}
+// Every Bluetooth device this phone has paired, connected or not, so the car stereo can be chosen from the couch.
+static NSArray<NSString *> *pairedBluetooth(void) {
+    id bt = bluetooth(); NSMutableArray *names = [NSMutableArray array];
+    if (bt) for (id d in [bt pairedDevices]) { NSString *n = [d name]; if (n.length && ![names containsObject:n]) [names addObject:n]; }
+    return names;
+}
+// Every Wi-Fi network this phone remembers, so a network can be chosen without being on it now.
+static NSArray<NSString *> *knownWifi(void) {
+    static void *lib, *client; static CFArrayRef (*networks)(void *); static CFStringRef (*ssid)(CFTypeRef);
+    if (!lib) {
+        lib = dlopen("/System/Library/PrivateFrameworks/MobileWiFi.framework/MobileWiFi", RTLD_NOW);
+        void *(*create)(CFAllocatorRef, int) = dlsym(lib, "WiFiManagerClientCreate");
+        networks = dlsym(lib, "WiFiManagerClientCopyNetworks"); ssid = dlsym(lib, "WiFiNetworkGetSSID");
+        client = create ? create(kCFAllocatorDefault, 0) : NULL;
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    if (client && networks && ssid) {
+        CFArrayRef all = networks(client);
+        if (all) {
+            for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+                CFStringRef s = ssid(CFArrayGetValueAtIndex(all, i));
+                if (s) { NSString *n = (__bridge NSString *)s; if (n.length && ![out containsObject:n]) [out addObject:n]; }
+            }
+            CFRelease(all);
+        }
+    }
+    return out;
 }
 
 static id policy(void) {
@@ -118,7 +154,8 @@ static void report(void) {
 static void jsonReport(void) {
     NSString *ssid = currentWifi(); NSArray *bt = connectedBluetooth(); NSString *why = nil; BOOL awake = shouldStayAwake(&why);
     NSData *d = [NSJSONSerialization dataWithJSONObject:@{
-        @"charging": @(charging()), @"wifi": ssid ?: @"", @"bluetooth": bt, @"awake": @(awake), @"reason": why ?: @""
+        @"charging": @(charging()), @"wifi": ssid ?: @"", @"bluetooth": bt, @"awake": @(awake), @"reason": why ?: @"",
+        @"knownWifi": knownWifi(), @"pairedBluetooth": pairedBluetooth(), @"bluetoothOn": @(bluetoothOn())
     } options:0 error:nil];
     fwrite(d.bytes, 1, d.length, stdout); printf("\n");
 }

@@ -7,7 +7,9 @@ struct SettingsPage: View {
     private struct Choice: Decodable, Identifiable { let id, name: String }
     private struct Choices: Decodable { var voice, pace, humor: String, quips: Bool, voices: [Choice], paces, humors: [String] }
     private struct Awake: Decodable {
-        var charging: Bool, wifi: String, bluetooth: [String], awake: Bool, reason: String, policy: Policy
+        var charging: Bool, wifi: String, bluetooth: [String], awake: Bool, reason: String
+        var knownWifi: [String], pairedBluetooth: [String], bluetoothOn: Bool
+        var policy: Policy
         struct Policy: Decodable { var charging: Bool, wifi: [String], bluetooth: [String] }
     }
     @State private var now: Choices?
@@ -48,22 +50,24 @@ struct SettingsPage: View {
                     }
                     part("When you pause", "Choose Patient if it cuts you off while you think.") { pick([false, true], patient, { $0 ? "Patient" : "Quick" }) { patient = $0 } }
                     if let a = awake {
-                        part("Staying awake", (a.awake ? "Awake now — " : "Will sleep soon — ") + a.reason + ". The phone stays on, and its connection up, whenever one of these is true.") {
+                        part("Staying awake", (a.awake ? "Awake now — " : "Will sleep soon — ") + a.reason + ". Keep the phone on, and its connection up, whenever any of these is on.") {
+                            flag("On the charger", a.policy.charging) { setAwake(["charging": !a.policy.charging]) }
+                        }
+                        part("Wi-Fi networks", "Stay awake on these. Your home network keeps it up off the car's hotspot.") {
                             VStack(spacing: 10) {
-                                flag("On the charger", a.policy.charging) { setAwake(["charging": !a.policy.charging]) }
-                                if !a.wifi.isEmpty {
-                                    flag("On this Wi-Fi · \(a.wifi)", a.policy.wifi.contains(a.wifi)) { setAwake([a.policy.wifi.contains(a.wifi) ? "removeWifi" : "addWifi": a.wifi]) }
-                                }
-                                ForEach(a.policy.wifi.filter { $0 != a.wifi }, id: \.self) { net in
-                                    flag("Wi-Fi · \(net)", true) { setAwake(["removeWifi": net]) }
-                                }
-                                ForEach(a.bluetooth, id: \.self) { dev in
-                                    flag("Bluetooth · \(dev)", a.policy.bluetooth.contains { dev.lowercased().contains($0.lowercased()) }) {
-                                        setAwake([a.policy.bluetooth.contains { dev.lowercased().contains($0.lowercased()) } ? "removeBluetooth" : "addBluetooth": dev])
+                                ForEach(uniq([a.wifi], a.knownWifi, a.policy.wifi), id: \.self) { net in
+                                    flag(net + (net == a.wifi ? "  · connected" : ""), a.policy.wifi.contains(net)) {
+                                        setAwake([a.policy.wifi.contains(net) ? "removeWifi" : "addWifi": net])
                                     }
                                 }
-                                ForEach(a.policy.bluetooth.filter { p in !a.bluetooth.contains { $0.lowercased().contains(p.lowercased()) } }, id: \.self) { dev in
-                                    flag("Bluetooth · \(dev)", true) { setAwake(["removeBluetooth": dev]) }
+                            }
+                        }
+                        part("Bluetooth devices", a.bluetoothOn ? "Stay awake while connected to these, like your car." : "Turn Bluetooth on to pick a device. Ones you've chosen are kept.") {
+                            VStack(spacing: 10) {
+                                ForEach(uniq(a.bluetooth, a.pairedBluetooth, a.policy.bluetooth), id: \.self) { dev in
+                                    flag(dev + (a.bluetooth.contains(dev) ? "  · connected" : ""), a.policy.bluetooth.contains(dev)) {
+                                        setAwake([a.policy.bluetooth.contains(dev) ? "removeBluetooth" : "addBluetooth": dev])
+                                    }
                                 }
                             }
                         }
@@ -87,6 +91,12 @@ struct SettingsPage: View {
             }
             .padding(.horizontal, 14).frame(height: 58).background(fill(on), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }.buttonStyle(Press()).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    /// Ordered, de-duplicated union of several name lists (current first, then remembered, then already chosen).
+    private func uniq(_ lists: [String]...) -> [String] {
+        var seen = Set<String>(), out = [String]()
+        for list in lists { for s in list where !s.isEmpty && seen.insert(s).inserted { out.append(s) } }
+        return out
     }
     private func setAwake(_ change: [String: Any]) { Task { await loadAwake(change) } }
     @MainActor private func loadAwake(_ change: [String: Any] = [:]) async {
