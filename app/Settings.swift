@@ -14,6 +14,7 @@ struct SettingsPage: View {
     }
     @State private var now: Choices?
     @State private var awake: Awake?
+    @State private var showWifi = false
     @State private var failed = false
     @State private var trying: String?   // the voice being played
     @State private var player: AVAudioPlayer?
@@ -55,9 +56,16 @@ struct SettingsPage: View {
                         }
                         part("Wi-Fi networks", "Stay awake on these. Your home network keeps it up off the car's hotspot.") {
                             VStack(spacing: 10) {
-                                ForEach(uniq([a.wifi], a.knownWifi, a.policy.wifi), id: \.self) { net in
-                                    flag(net + (net == a.wifi ? "  · connected" : ""), a.policy.wifi.contains(net)) {
-                                        setAwake([a.policy.wifi.contains(net) ? "removeWifi" : "addWifi": net])
+                                ForEach(a.policy.wifi, id: \.self) { net in
+                                    flag(net + (net == a.wifi ? "  · connected" : ""), true) { setAwake(["removeWifi": net]) }
+                                }
+                                let others = a.knownWifi.filter { !a.policy.wifi.contains($0) }
+                                if !others.isEmpty {
+                                    expander(showWifi ? "Done" : "Add a network", showWifi) { showWifi.toggle() }
+                                    if showWifi {
+                                        ForEach(others, id: \.self) { net in
+                                            flag(net + (net == a.wifi ? "  · connected" : ""), false) { setAwake(["addWifi": net]) }
+                                        }
                                     }
                                 }
                             }
@@ -97,6 +105,17 @@ struct SettingsPage: View {
         var seen = Set<String>(), out = [String]()
         for list in lists { for s in list where !s.isEmpty && seen.insert(s).inserted { out.append(s) } }
         return out
+    }
+    /// A row that reveals or hides the list of networks to add.
+    private func expander(_ title: String, _ open: Bool, _ tap: @escaping () -> Void) -> some View {
+        Button(action: tap) {
+            HStack(spacing: 12) {
+                Image(systemName: open ? "chevron.up" : "plus").font(.system(size: 18, weight: .bold)).frame(width: 26)
+                Text(title).font(.system(size: 18, weight: .semibold, design: .rounded))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).frame(height: 54).background(fill(false), in: RoundedRectangle(cornerRadius: 18, style: .continuous)).opacity(0.85)
+        }.buttonStyle(Press())
     }
     private func setAwake(_ change: [String: Any]) { Task { await loadAwake(change) } }
     @MainActor private func loadAwake(_ change: [String: Any] = [:]) async {
